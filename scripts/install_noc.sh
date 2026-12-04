@@ -47,6 +47,7 @@ INSTALL_RNS=true
 INSTALL_DIR="/opt/meshanchor"
 VENV_DIR="$INSTALL_DIR/venv"
 MESHTASTICD_CONFIG_DIR="/etc/meshtasticd"
+UDEV_RULES_FILE="/etc/udev/rules.d/99-meshtastic.rules"  # never env-overridable (a root write)
 FORCE_NATIVE=false
 FORCE_PYTHON=false
 
@@ -675,34 +676,19 @@ fi
 if $INSTALL_MESHTASTICD; then
     echo -e "${CYAN}[3/8] Installing meshtasticd...${NC}"
 
-    # Create udev rules first (needed for detection)
-    if [[ ! -f /etc/udev/rules.d/99-meshtastic.rules ]]; then
-        echo "  Creating udev rules for radio devices..."
-        cat > /etc/udev/rules.d/99-meshtastic.rules << 'UDEV_RULES'
-# Meshtastic USB devices
-# T-Beam, Heltec, RAK, etc.
-
-# Silicon Labs CP210x
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", MODE="0666", GROUP="dialout"
-
-# CH340/CH341 (USB serial AND USB-to-SPI for Meshtoad)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", MODE="0666", GROUP="dialout"
-SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="5512", MODE="0666", GROUP="dialout"
-
-# FTDI
-SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", MODE="0666", GROUP="dialout"
-
-# ESP32 native USB
-SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", MODE="0666", GROUP="dialout"
-
-# SPI device permissions (for native meshtasticd)
-SUBSYSTEM=="spidev", MODE="0666", GROUP="spi"
-UDEV_RULES
-
-        udevadm control --reload-rules
-        udevadm trigger
-        sleep 1
-    fi
+    # Radio udev rules: 0660 + GROUP, never world-open (SEC-3/A twin of
+    # MeshForge 414fd292). The function settles the groups FIRST (spi exists,
+    # the operator is in dialout — this installer granted dialout to nobody and
+    # 0666 masked it), then writes the rules only when the file is absent.
+    # A plain assignment so set -e stops HERE, before any grant or rule, when
+    # the operator cannot be resolved (MESHANCHOR_OPERATOR=<user> overrides).
+    # shellcheck source=lib/unit_render.sh
+    . "$MF_SCRIPT_DIR/lib/unit_render.sh"
+    # shellcheck source=lib/radio_udev.sh
+    . "$MF_SCRIPT_DIR/lib/radio_udev.sh"
+    RADIO_OPERATOR="$(ma_resolve_unit_user "")"
+    ma_install_radio_udev "$UDEV_RULES_FILE" "$RADIO_OPERATOR"
+    sleep 1  # let udev settle before detection
 
     # Load CH341 driver if present (Meshtoad)
     load_ch341_driver

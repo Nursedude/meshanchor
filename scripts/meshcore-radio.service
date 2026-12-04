@@ -7,8 +7,8 @@ After=local-fs.target
 
 [Service]
 Type=simple
-# The operator (__MESHANCHOR_USER__), not root: /dev/ttyMeshCore is mode 0666 from the udev rule so an
-# unprivileged user can open it. Avoiding root removes the deploy drift #6
+# The operator (__MESHANCHOR_USER__), not root: /dev/ttyMeshCore is 0660 GROUP=dialout from the
+# udev rule (SEC-3/A) and SupplementaryGroups=dialout below opens it. Avoiding root removes the deploy drift #6
 # class entirely for this service — get_real_user_home() resolves correctly
 # without an Environment= override because LOGNAME is set by systemd.
 User=__MESHANCHOR_USER__

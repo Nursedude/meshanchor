@@ -77,6 +77,15 @@ All user input is validated before use:
 - Sensitive operations require confirmation via TUI dialogs
 - No secrets stored in code or committed config files
 
+### Known gaps (installed defaults)
+
+Where an installed box can be weaker than the list above says. Each row names
+how to check and fix it on your box.
+
+| Gap | Where | What it means / the fix |
+|-----|-------|-------------------------|
+| Radio udev rules on **older installs are world-writable** (`MODE="0666"`) | `/etc/udev/rules.d/99-meshtastic.rules` written by `scripts/install_noc.sh` before SEC-3/A, and `/etc/udev/rules.d/99-meshcore.rules` copied from `scripts/99-meshcore.rules` before SEC-3/A (`0666` with no group) | Any local user can talk to the radio. New installs that set up meshtasticd write `MODE="0660"` with a group (`dialout`, `spi`) and add the operator to `dialout`; a MeshCore-only install writes no rule and grants no group, so add any user that opens the radio yourself (`sudo usermod -aG dialout <user>`, then log out and back in). The installer never rewrites an existing file, so an upgraded box keeps the old rule: check with `grep 0666 /etc/udev/rules.d/99-meshtastic.rules /etc/udev/rules.d/99-meshcore.rules`; confirm every user that opens a radio is in `dialout` (`id <user>`) and, for an SPI HAT, that group `spi` exists with the meshtasticd user in it (`getent group spi`); then fix 99-meshtastic with `sudo sed -i 's/MODE="0666"/MODE="0660"/' /etc/udev/rules.d/99-meshtastic.rules`, fix 99-meshcore in place (it may carry your radio's serial pin) with `sudo sed -i 's/MODE="0666"$/MODE="0660", GROUP="dialout"/' /etc/udev/rules.d/99-meshcore.rules`, and run `sudo udevadm control --reload-rules && sudo udevadm trigger`. Re-run the `grep 0666` check afterwards: a hand-edited line (trailing text after `MODE`) is not matched by the 99-meshcore sed and needs editing by hand |
+
 ### Unsafe Deserialization Prevention
 
 - No `pickle.loads()` usage
