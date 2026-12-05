@@ -16,6 +16,7 @@
     "create_password": "sudo mosquitto_passwd -c /etc/mosquitto/meshanchor_passwd meshanchor",
     "config_file": "Copy examples/configs/broker-private.conf to /etc/mosquitto/conf.d/meshanchor.conf",
     "acl_file": "Copy examples/configs/broker-private-acl.conf to /etc/mosquitto/meshanchor_acl",
+    "hand_to_broker": "sudo chown mosquitto:mosquitto /etc/mosquitto/meshanchor_passwd /etc/mosquitto/meshanchor_acl && sudo chmod 0600 /etc/mosquitto/meshanchor_passwd /etc/mosquitto/meshanchor_acl  (mosquitto 2.x reads both AFTER dropping root; root-owned = rc 13)",
     "restart": "sudo systemctl restart mosquitto",
     "enable_boot": "sudo systemctl enable mosquitto"
   },

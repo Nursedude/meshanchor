@@ -15,7 +15,7 @@ with RNS/NomadNet integration on MOC2.
  | MOC1      |  <============================> | MOC2         |
  | Pi5       |                                  | Pi + HAT     |
  |           |                                  |              |
- | Meshtoad  |    mosquitto :1883 (0.0.0.0)     | meshtasticd  |
+ | Meshtoad  |    mosquitto :1883 (LAN, auth)   | meshtasticd  |
  | SX1262    |         |                        | SX1262       |
  | LongFast  |         +-- MeshAnchor MQTT sub   | ShortTurbo   |
  |           |         +-- MQTT monitoring      |              |
@@ -80,11 +80,18 @@ sudo python3 src/launcher_tui/main.py
 #   Region: US
 #   Username: meshanchor
 #   Password: (auto-generated or custom)
+# The generated broker listens on LOOPBACK only (SEC-3/B). MOC2 connects over
+# the LAN, so in the profile's menu turn ON "LAN listener" (needs the username
+# + password), then Install Mosquitto Config and restart mosquitto.
 
-# Or configure manually:
+# Or configure manually (this example listens on the LAN, password required):
 sudo cp examples/configs/broker-private.conf /etc/mosquitto/conf.d/meshanchor.conf
 sudo mosquitto_passwd -c /etc/mosquitto/meshanchor_passwd meshanchor
 sudo cp examples/configs/broker-private-acl.conf /etc/mosquitto/meshanchor_acl
+# mosquitto 2.x reads these AFTER dropping root to its own user: root-owned,
+# it cannot open them and exits (rc 13). Hand them to the broker, owner-only:
+sudo chown mosquitto:mosquitto /etc/mosquitto/meshanchor_passwd /etc/mosquitto/meshanchor_acl
+sudo chmod 0600 /etc/mosquitto/meshanchor_passwd /etc/mosquitto/meshanchor_acl
 
 # Enable and start
 sudo systemctl enable --now mosquitto
@@ -218,7 +225,7 @@ sudo ufw allow 9443/tcp comment "meshtasticd web UI"
 
 | Symptom | Check | Fix |
 |---------|-------|-----|
-| MOC2 can't connect to MQTT | `mosquitto_sub -h MOC1_IP` | Firewall, bind_address, credentials |
+| MOC2 can't connect to MQTT | `mosquitto_sub -h MOC1_IP` | Firewall; broker LAN listener off (`listener 1883 localhost` in meshanchor.conf — turn on "LAN listener", reinstall config); credentials |
 | No messages on MQTT | `meshtastic --info` on MOC1 | Check mqtt.enabled, uplink_enabled |
 | One-way traffic only | Check downlink_enabled | Enable on both MOC1 and MOC2 |
 | CH341 not detected | `lsmod \| grep ch341` | `sudo modprobe ch341` |

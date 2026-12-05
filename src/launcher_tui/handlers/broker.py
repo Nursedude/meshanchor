@@ -12,6 +12,7 @@ config access.
 import logging
 import os
 import subprocess
+from dataclasses import replace as replace_profile
 from typing import Optional
 
 from handler_protocol import BaseHandler
@@ -62,6 +63,7 @@ class BrokerHandler(BaseHandler):
             )
             return
 
+        self._offer_store_repair()       # once per menu entry, never a loop nag
         while True:
             profiles = ensure_default_profiles()
             active = get_active_profile(profiles)
@@ -113,6 +115,7 @@ class BrokerHandler(BaseHandler):
 
     def _broker_profiles_menu(self):
         """View and manage broker profiles."""
+        self._offer_store_repair()
         profiles = ensure_default_profiles()
 
         while True:
@@ -153,9 +156,11 @@ class BrokerHandler(BaseHandler):
                 f"Region: {profile.region}",
                 f"Topic: {profile.topic_filter}",
                 f"Active: {'Yes' if profile.is_active else 'No'}",
-                "",
-                profile.description,
             ]
+            if profile.broker_type == BrokerType.PRIVATE.value:
+                lines.append(self._listener_line(profile))
+                lines.append(self._installed_line(profile))
+            lines += ["", profile.description]
 
             choices = [
                 ("activate", "Set as Active Profile"),
@@ -166,6 +171,8 @@ class BrokerHandler(BaseHandler):
             if profile.broker_type == BrokerType.PRIVATE.value:
                 choices.append(("install", "Install Mosquitto Config"))
                 choices.append(("conf", "View mosquitto.conf"))
+                choices.append(("lan", "LAN listener: turn "
+                                + ("OFF" if profile.lan_listener else "ON")))
 
             choices.extend([
                 ("delete", "Delete Profile"),
@@ -182,18 +189,24 @@ class BrokerHandler(BaseHandler):
                 break
 
             if choice == "activate":
-                set_active_profile(name, profiles)
-                profile.is_active = True
-                self.ctx.dialog.msgbox("Activated", f"Profile '{name}' is now active.")
+                if set_active_profile(name, profiles):
+                    profile.is_active = True
+                    self.ctx.dialog.msgbox("Activated", f"Profile '{name}' is now active.")
+                else:
+                    self.ctx.dialog.msgbox("Save Failed", self._save_failed_text())
 
             elif choice == "apply":
                 self._apply_profile_to_mqtt(profile)
 
             elif choice == "radio":
                 cmds = get_meshtastic_mqtt_setup_commands(profile)
+                # SEC-3/B r1 #4: these commands point a radio on ANOTHER node
+                # at this broker — say what the installed broker lets it reach
+                reach = ("\n".join(self._reach_lines(profile)) + "\n\n"
+                         if profile.broker_type == BrokerType.PRIVATE.value else "")
                 self.ctx.dialog.msgbox(
                     "Radio MQTT Setup",
-                    f"Run these commands to configure your radio:\n\n{cmds}",
+                    f"{reach}Run these commands to configure your radio:\n\n{cmds}",
                     width=70
                 )
 
@@ -201,12 +214,20 @@ class BrokerHandler(BaseHandler):
                 self._install_broker_config(profile)
 
             elif choice == "conf":
-                conf = generate_mosquitto_conf(profile)
-                self.ctx.dialog.msgbox(
-                    "mosquitto.conf Preview",
-                    conf,
-                    width=70
-                )
+                from utils.broker_profiles import BrokerConfigRefused
+                try:
+                    conf = generate_mosquitto_conf(profile)
+                except BrokerConfigRefused as e:
+                    self.ctx.dialog.msgbox("mosquitto.conf Refused", str(e))
+                else:
+                    self.ctx.dialog.msgbox(
+                        "mosquitto.conf Preview",
+                        conf,
+                        width=70
+                    )
+
+            elif choice == "lan":
+                self._toggle_lan_listener(name, profile, profiles)
 
             elif choice == "delete":
                 if profile.is_active:
@@ -216,10 +237,182 @@ class BrokerHandler(BaseHandler):
                         "Activate a different profile first."
                     )
                 elif self.ctx.dialog.yesno("Confirm Delete", f"Delete profile '{name}'?"):
-                    del profiles[name]
-                    save_profiles(profiles)
+                    removed = profiles.pop(name)
+                    if not self._save(profiles):
+                        profiles[name] = removed      # the screen keeps the truth
+                        continue
                     self.ctx.dialog.msgbox("Deleted", f"Profile '{name}' deleted.")
                     break
+
+    def _save(self, profiles) -> bool:
+        """THE save path for every profile change in this handler: the real
+        result, said on failure (port review r2 M-1 — five call sites ignored
+        save_profiles' False and showed 'Setup Complete'/'Activated' over a
+        store that refused the write). Callers stop on False."""
+        ok = save_profiles(profiles)
+        if not ok:
+            self.ctx.dialog.msgbox("Save Failed", self._save_failed_text())
+        return ok
+
+    @staticmethod
+    def _save_failed_text() -> str:
+        from utils.broker_profiles import profile_store_problem
+        problem = profile_store_problem()
+        why = (f"The profile store cannot be read ({problem}); MeshAnchor "
+               "will not write over it. Open MQTT Broker Manager > Broker "
+               "Profiles to move it aside." if problem else
+               "Could not write the broker profile store (see the log).")
+        return f"NOTHING was saved.\n\n{why}"
+
+    def _offer_store_repair(self) -> None:
+        """An unreadable store is said, with the in-app fix (MF018): move it
+        aside (kept, never deleted) so setup can start fresh."""
+        from utils.broker_profiles import (
+            STORE_CORRUPT, move_unreadable_profile_store, profile_store_problem,
+            profile_store_unloaded, _get_profiles_path,
+        )
+        problem = profile_store_problem()
+        if not problem:
+            unloaded = profile_store_unloaded()
+            if unloaded:   # r3 L-4: never an unexplained empty/short list
+                self.ctx.dialog.msgbox(
+                    "Profiles Not Loaded",
+                    f"{len(unloaded)} profile(s) in {_get_profiles_path()} do not "
+                    f"load and are not shown: {', '.join(unloaded)}.\n\nThey are "
+                    "kept untouched by every save (the log says why each was "
+                    "skipped). Fix or remove them in that file.")
+            return
+        if not problem.startswith(STORE_CORRUPT):
+            # r3 L-5: cannot ACCESS is not corrupt — moving a healthy store
+            # aside would hide every profile; the fix is ownership
+            self.ctx.dialog.msgbox(
+                "Profile Store Not Accessible",
+                f"The broker profile store cannot be opened:\n  {problem}\n\n"
+                f"Nothing is saved until it can. Usually it was written under "
+                f"sudo: sudo chown $USER: {_get_profiles_path()}")
+            return
+        if self.ctx.dialog.yesno(
+                "Profile Store Unreadable",
+                f"The broker profile store cannot be read:\n  {problem}\n\n"
+                "Nothing can be saved over it. Move it aside (kept as "
+                "broker_profiles.json.unreadable.N) and start fresh?",
+                default_no=True):
+            try:
+                backup = move_unreadable_profile_store()
+            except OSError as e:
+                self.ctx.dialog.msgbox("Move Failed", f"Could not move it aside: {e}")
+                return
+            if backup is None:   # a symlinked store is the operator's (r3 L-6)
+                self.ctx.dialog.msgbox(
+                    "Not Moved",
+                    f"{_get_profiles_path()} is a symlink or no longer corrupt "
+                    "— left as it is. Fix the file it points to.")
+                return
+            self.ctx.dialog.msgbox(
+                "Store Moved Aside",
+                f"Kept as {backup}.\nDefault profiles will be created now.")
+
+    @staticmethod
+    def _listener_line(profile) -> str:
+        """The profile SETTING only — never a reach claim (MeshForge r3 #1:
+        this line said 'WiFi radios cannot reach it' under an installed LAN
+        broker). Reach is _reach_lines / _installed_line, read from the file."""
+        if profile.lan_listener:
+            return "Profile setting: LAN listener ON (password required)"
+        return "Profile setting: LAN listener OFF"
+
+    @staticmethod
+    def _installed_line(profile, installed=None) -> str:
+        """The INSTALLED listener, read from the file — the profile's
+        lan_listener is only intent. Unobservable says UNKNOWN, never
+        loopback (hfm #2)."""
+        from utils.broker_profiles import installed_listener
+        state, detail = installed if installed is not None else installed_listener()
+        if state == "absent":
+            from utils.broker_profiles import sibling_listeners
+            other = sibling_listeners(profile.port)
+            if other:   # r2 M-3: deploy_noc's 01-meshanchor.conf owns the port
+                path, line = other[0]
+                return (f"Installed: no MeshAnchor broker config — but {path} "
+                        f"already uses port {profile.port} ({line}); Install "
+                        "is refused until it is removed")
+            return "Installed: no MeshAnchor broker config yet"
+        if state in ("unreadable", "unknown"):
+            return f"Installed: UNKNOWN ({detail})"
+        line = ("Installed: LAN (every interface)" if state == "lan"
+                else "Installed: loopback only")
+        if (state == "lan") != bool(profile.lan_listener):
+            line += (" — differs from the profile; Install Mosquitto Config "
+                     "to apply the profile")
+        return line
+
+    def _reach_lines(self, profile) -> list:
+        """THE reach rule for every screen that tells the operator whether
+        OTHER nodes can reach this box's broker. Read once from the installed
+        file; intent never stands in for it."""
+        from utils.broker_profiles import installed_listener
+        installed = installed_listener()
+        state, detail = installed
+        lines = [self._installed_line(profile, installed)]
+        if state == "loopback":
+            lines += ["!! The installed config listens on LOOPBACK ONLY — radios on other",
+                      "   nodes cannot reach it. Turn on 'LAN listener' in this",
+                      "   profile's menu, then Install Mosquitto Config again."]
+        elif state == "absent":
+            from utils.broker_profiles import sibling_listeners
+            if sibling_listeners(profile.port):   # r3 L-7: the installed line named it
+                lines += ["!! Port is served by another conf.d file (above), not by this",
+                          "   profile's config — whether other nodes reach it, and with",
+                          "   which login, is that file's: check it before using these."]
+            else:
+                lines += ["!! No MeshAnchor broker config is installed yet — nothing",
+                          "   here serves these commands. Install Mosquitto Config first."]
+        elif state in ("unknown", "unreadable"):
+            lines += ["!! Whether other nodes can reach this broker is UNKNOWN —",
+                      "   the installed config could not be read."]
+        return lines
+
+    def _toggle_lan_listener(self, name, profile, profiles) -> bool:
+        """Flip a profile's LAN listener on the operator's Yes (grill S1).
+        Returns True when the profile was saved in the new state. The running
+        broker changes only when its config is (re)installed — said every
+        time, never implied."""
+        from utils.broker_profiles import listener_refusal
+        target = not profile.lan_listener
+        if target:
+            probe = replace_profile(profile, lan_listener=True)
+            refusal = listener_refusal(probe)
+            if refusal:
+                self.ctx.dialog.msgbox("LAN Listener Refused", refusal)
+                return False
+            question = (
+                f"Turn ON the LAN listener for '{name}'?\n\n"
+                f"mosquitto will accept connections on port {profile.port} "
+                "from EVERY interface (WiFi radios on your LAN), with the "
+                "profile's username and password. Plain TCP: the password "
+                "crosses the LAN unencrypted.")
+        else:
+            question = (
+                f"Turn OFF the LAN listener for '{name}'?\n\n"
+                "Only programs on this box (and a meshtasticd radio here) "
+                "will reach the broker; WiFi radios on the LAN will not.")
+        if not self.ctx.dialog.yesno("LAN Listener", question, default_no=True):
+            return False
+        profile.lan_listener = target
+        profiles[name] = profile
+        ok = save_profiles(profiles)
+        self.ctx.report_action(
+            ok,
+            "LAN Listener",
+            f"Profile '{name}': {self._listener_line(profile)}.\n\n"
+            "The running broker is unchanged until you Install Mosquitto "
+            "Config again and restart mosquitto.",
+            "Save Failed",
+            "The LAN listener setting was NOT saved. " + self._save_failed_text(),
+        )
+        if not ok:
+            profile.lan_listener = not target
+        return ok
 
     def _setup_private_broker(self):
         """Guided setup for MeshAnchor private broker."""
@@ -294,11 +487,15 @@ class BrokerHandler(BaseHandler):
         )
 
         profiles = load_profiles()
+        prev = profiles.get("meshanchor_private")
+        if prev is not None:   # a re-run keeps an earlier LAN choice
+            profile.lan_listener = bool(prev.lan_listener)
         for p in profiles.values():
             p.is_active = False
         profile.is_active = True
         profiles["meshanchor_private"] = profile
-        save_profiles(profiles)
+        if not self._save(profiles):
+            return      # never install a password the store did not record
 
         if os.geteuid() == 0:
             if self.ctx.dialog.yesno(
@@ -326,7 +523,9 @@ class BrokerHandler(BaseHandler):
             f"Broker: localhost:{profile.port}\n"
             f"User: {username}\n"
             f"Channel: {channel}\n"
-            f"Region: {region}\n\n"
+            f"Region: {region}\n"
+            + "\n".join([self._listener_line(profile)] + self._reach_lines(profile))
+            + "\n\n"
             f"Configure your Meshtastic radio:\n\n{cmds}",
             width=70
         )
@@ -358,7 +557,8 @@ class BrokerHandler(BaseHandler):
             p.is_active = False
         profile.is_active = True
         profiles["meshtastic_public"] = profile
-        save_profiles(profiles)
+        if not self._save(profiles):
+            return
 
         self.ctx.dialog.msgbox(
             "Public Broker Set",
@@ -396,6 +596,12 @@ class BrokerHandler(BaseHandler):
         )
         if not port or not port.isdigit():
             return
+        if not 1 <= int(port) <= 65535:
+            # BrokerProfile refuses it at construction — say so here, before
+            # the remaining prompts, never as a crash dialog (r1 #5)
+            self.ctx.dialog.msgbox("Invalid Port",
+                                   f"Port {port} is out of range (1-65535). Nothing saved.")
+            return
 
         username = self.ctx.dialog.inputbox(
             "Username", "MQTT username (blank for anonymous):")
@@ -418,13 +624,27 @@ class BrokerHandler(BaseHandler):
             init=f"msh/{region}/2/e"
         ) or f"msh/{region}/2/e"
 
+        # S2 (grill 2026-11-03): a password over plain TCP to a broker off
+        # this box ASKS, default No — not a refusal
+        from utils.broker_profiles import is_loopback_host
+        use_tls = int(port) == 8883          # the one TLS rule for this flow
+        if password and not use_tls and not is_loopback_host(host) and \
+                not self.ctx.dialog.yesno(
+                    "Password Sent Unencrypted",
+                    f"TLS is off (port {port}), so this profile sends your MQTT "
+                    f"password unencrypted to {host}:{port} — anyone on the path "
+                    "can read it.\n\nSave anyway?\n\n"
+                    "No = nothing saved (use port 8883 for TLS).",
+                    default_no=True):
+            return
+
         profile = create_custom_profile(
             name=name,
             host=host,
             port=int(port),
             username=username or "",
             password=password,
-            use_tls=(int(port) == 8883),
+            use_tls=use_tls,
             root_topic=root_topic,
             channel=channel,
             region=region,
@@ -435,7 +655,8 @@ class BrokerHandler(BaseHandler):
             p.is_active = False
         profile.is_active = True
         profiles[name] = profile
-        save_profiles(profiles)
+        if not self._save(profiles):
+            return
 
         self.ctx.dialog.msgbox(
             "Custom Broker Saved",
@@ -540,6 +761,21 @@ class BrokerHandler(BaseHandler):
 
     def _install_broker_config(self, profile):
         """Install mosquitto config for a profile."""
+        from utils.broker_profiles import installed_listener
+        state, detail = installed_listener()
+        # an unobservable install may be LAN — ask then too
+        now = ({"lan": f"listens on the LAN ({detail})"}.get(state)
+               or f"could not be read ({detail}) — it may listen on the LAN")
+        if state in ("lan", "unknown", "unreadable") and not profile.lan_listener \
+                and not self.ctx.dialog.yesno(
+                "Broker Leaves the LAN",
+                f"The installed broker {now}. This "
+                f"profile's config listens on loopback only, so after the "
+                f"restart radios and gateways on OTHER boxes lose MQTT.\n\n"
+                f"Install anyway?\n\nNo = nothing written. To keep the LAN, "
+                f"turn on 'LAN listener' in the profile first.",
+                default_no=True):
+            return
         success, msg = install_mosquitto_config(profile)
 
         if success:
@@ -576,8 +812,8 @@ class BrokerHandler(BaseHandler):
             except (subprocess.TimeoutExpired, FileNotFoundError):
                 pass
 
-            from pathlib import Path
-            mf_conf = Path("/etc/mosquitto/conf.d/meshanchor.conf")
+            from utils import broker_profiles as _bp   # ONE path (hfm #5)
+            mf_conf = _bp.MESHANCHOR_CONF_PATH
             lines.append("")
             lines.append(f"MeshAnchor config: {'Installed' if mf_conf.exists() else 'Not installed'}")
 
@@ -696,6 +932,12 @@ class BrokerHandler(BaseHandler):
             "",
             f"Active Profile: {active.display_name}",
             f"Broker: {active.host}:{active.port}",
+        ]
+        if active.broker_type == BrokerType.PRIVATE.value:
+            # SEC-3/B: these commands are for OTHER nodes' radios — say what
+            # the INSTALLED broker lets them reach, before the commands
+            lines += [""] + self._reach_lines(active)
+        lines += [
             "",
             "Run these commands on each gateway node to connect",
             "the radio to your MQTT broker:",

@@ -160,7 +160,15 @@ fi
 # scripts/mosquitto-localhost.conf for the in-repo source of truth.
 mosquitto_conf_src="${REPO_ROOT}/scripts/mosquitto-localhost.conf"
 mosquitto_conf_dst="/etc/mosquitto/conf.d/01-meshanchor.conf"
-if [[ -f "${mosquitto_conf_src}" ]] && command -v mosquitto >/dev/null 2>&1; then
+# The TUI's Broker Manager owns /etc/mosquitto/conf.d/meshanchor.conf (a
+# private broker, same port). Two listeners on 1883 stop mosquitto with
+# "Address already in use", and its install refuses while this file exists —
+# so once the operator has installed their own broker config, never drop
+# (or restart onto) ours again (SEC-3/B port review r3 M-1).
+mosquitto_tui_conf="${MESHANCHOR_MOSQUITTO_TUI_CONF:-/etc/mosquitto/conf.d/meshanchor.conf}"
+if [[ -e "${mosquitto_tui_conf}" ]]; then
+    log "skipping ${mosquitto_conf_dst}: ${mosquitto_tui_conf} (Broker Manager) owns the broker config"
+elif [[ -f "${mosquitto_conf_src}" ]] && command -v mosquitto >/dev/null 2>&1; then
     log "installing ${mosquitto_conf_dst} (localhost-only, anonymous allowed)"
     run install -m 0644 -o root -g root "${mosquitto_conf_src}" "${mosquitto_conf_dst}"
     log "enabling + restarting mosquitto"

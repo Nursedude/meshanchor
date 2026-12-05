@@ -31,6 +31,32 @@ def test_udev_gap_names_both_files_the_check_and_the_fix():
         assert needle in row, f"udev known-gap row no longer says {needle!r}"
 
 
+def test_broker_gap_names_the_listener_the_persistence_duplicate_and_the_owner():
+    """SEC-3/B twin (MF 7ee1201c + 5e9567f0; port review r1 #1/#6): an
+    installed pre-SEC-3/B meshanchor.conf listens everywhere, duplicates the
+    stock persistence_location (mosquitto will not start) and its secret files
+    are root-owned. The row says all three, the check, both fixes, and that
+    the re-install rewrites the password file to one account."""
+    row = next(l for l in _known_gaps().splitlines() if "meshanchor.conf" in l)
+    for needle in ("listener <port> localhost", "LAN listener", "refused",
+                   "persistence_location", "Duplicate persistence_location",
+                   "chown mosquitto:mosquitto", "chmod 0600",
+                   "ONLY the profile's user", "Install Mosquitto Config"):
+        assert needle in row, f"broker known-gap row no longer says {needle!r}"
+
+
+def test_broker_gap_names_what_the_code_actually_writes():
+    """The row quotes the generated listener shape — pin it to the code so the
+    two cannot drift (hfm #5)."""
+    import sys
+    sys.path.insert(0, str(_ROOT / "src"))
+    from utils.broker_profiles import create_private_profile, generate_mosquitto_conf
+    conf = generate_mosquitto_conf(create_private_profile(password="pw"))
+    assert "listener 1883 localhost" in conf
+    assert "bind_address" not in [l.split()[0] for l in conf.splitlines()
+                                  if l.strip() and not l.lstrip().startswith("#")]
+
+
 def test_udev_gap_fix_commands_actually_fix_an_old_file(tmp_path):
     """The row's two sed fixes, run on copies of the PRE-SEC-3/A files, must
     leave no world-open mode and the meshcore lines with a group (a fix that
