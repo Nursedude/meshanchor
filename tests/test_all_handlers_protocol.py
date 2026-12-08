@@ -382,12 +382,32 @@ class TestFullRegistryIntegration:
         the operator's desktop that outlived pytest (the suite unit then sat
         'deactivating' until systemd SIGKILLed it).
         """
-        for section in registry.section_names:
-            for tag, _ in registry.get_menu_items(section):
-                result = registry.dispatch(section, tag)
-                assert result is True, (
-                    f"Dispatch failed: section={section!r}, tag={tag!r}"
-                )
+        import subprocess
+        from unittest.mock import patch
+
+        from tests import radio_exec_fence
+
+        real_run = subprocess.run
+
+        def _cli_absent(args, *a, **k):
+            # 2026-12-08: the exec fence caught this test running a REAL
+            # `meshtastic --host localhost --info` (dashboard Data Path Check)
+            # — a PhoneAPI client on the live radio, every MA suite run on a
+            # radio box. Dispatch now sees what CI sees: no CLI installed.
+            # Same predicate as the fence (one seam); anything it misses still
+            # hits the fence at Popen and fails this test loudly.
+            if radio_exec_fence.is_meshtastic_exec(args, k.get("executable"),
+                                                   k.get("shell", False)):
+                raise FileNotFoundError(2, "meshtastic CLI absent (hermetic dispatch)")
+            return real_run(args, *a, **k)
+
+        with patch("subprocess.run", _cli_absent):
+            for section in registry.section_names:
+                for tag, _ in registry.get_menu_items(section):
+                    result = registry.dispatch(section, tag)
+                    assert result is True, (
+                        f"Dispatch failed: section={section!r}, tag={tag!r}"
+                    )
 
 
 # ---------------------------------------------------------------------------

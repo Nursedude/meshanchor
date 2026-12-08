@@ -39,6 +39,7 @@ MESHANCHOR_CI = os.environ.get('MESHANCHOR_CI', 'false').lower() == 'true'
 # installed in pytest_configure below. Twin of MeshForge 59d2c056 / fb8de218.
 from tests.host_fence import _install_sudo_fence  # noqa: E402
 from tests.host_fence import _release_log as _fence_release_log  # noqa: E402
+from tests import radio_exec_fence  # noqa: E402  (MF 12-07 live-radio write)
 from tests.host_fence import _report_lines as _fence_report_lines  # noqa: E402
 
 
@@ -52,6 +53,9 @@ def pytest_unconfigure(config):
     The per-run FALLBACK dir's release is deliberately none — see
     tests/host_fence.py."""
     _fence_release_log(getattr(config, "_mf_host_fence_log", None))
+    _uninstall = getattr(config, "_mf_radio_exec_uninstall", None)
+    if _uninstall is not None:
+        _uninstall()
 
 
 def pytest_report_header(config):
@@ -61,6 +65,10 @@ def pytest_report_header(config):
 
 def pytest_configure(config):
     """Register custom markers."""
+    # No test may EXEC the meshtastic CLI (MF 2026-12-07 22:11 — a probe's TUI
+    # re-apply wrote a live radio's MQTT server to `m`). Unconditional, and
+    # here rather than a session fixture so COLLECTION is fenced too.
+    config._mf_radio_exec_uninstall = radio_exec_fence.install()
     if os.environ.get("MF_TESTS_ALLOW_REAL_SUDO") != "1":
         (config._mf_host_fence_dir, config._mf_host_fence_log,
          config._mf_host_fence_shared) = _install_sudo_fence()
@@ -619,6 +627,30 @@ def _block_radio_egress():
     finally:
         _socket.socket.connect = orig_connect
         _socket.socket.connect_ex = orig_connect_ex
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """The exec fence's witness (hfm #9): name every refused CLI exec.
+    Informational only — a refusal is the fence WORKING."""
+    try:
+        refused = radio_exec_fence.refused()
+    except Exception as e:                # a witness that cannot be read SAYS so
+        terminalreporter.write_sep(
+            "-", f"radio_exec_fence: witness UNREADABLE ({type(e).__name__})")
+        return
+    if not refused:
+        return
+    terminalreporter.write_sep(
+        "-", f"radio_exec_fence: refused {len(refused)} meshtastic CLI exec(s)")
+    seen = []
+    for r in refused:
+        t = (r.get("test") or "(no test)").split(" ")[0]
+        if t not in seen:
+            seen.append(t)
+    for t in seen[:5]:
+        terminalreporter.write_line(f"      {t}")
+    if len(seen) > 5:
+        terminalreporter.write_line(f"      ... and {len(seen) - 5} more")
 
 
 @pytest.fixture
