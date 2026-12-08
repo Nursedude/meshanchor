@@ -26,7 +26,7 @@ import yaml
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from utils.paths import MeshAnchorPaths, atomic_write_text
+from utils.paths import MeshAnchorPaths, atomic_write_text, path_present
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,36 @@ def load_device_config() -> Dict[str, Any]:
         return {}
 
 
+class DeviceConfigUnreadable(OSError):
+    """The store file EXISTS but does not parse: its contents are unknown —
+    never read as "nothing stored" (hfm #1/#2)."""
+
+
+def _load_strict() -> Dict[str, Any]:
+    """Like load_device_config, but tri-state: absent -> {}, present -> the
+    mapping, present-and-unreadable -> RAISES (DeviceConfigUnreadable for a
+    parse/shape fault, OSError when the path cannot be probed or read).
+
+    The save path builds on THIS read so a damaged store is never replaced by
+    a {} read-modify-write (MF twin 31016d35). path_present, not exists():
+    Python 3.14's exists() returns False on EACCES.
+    """
+    path = _get_config_path()
+    if not path_present(path):
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text())
+    except OSError:
+        raise
+    except Exception as e:
+        raise DeviceConfigUnreadable(f"{path}: {type(e).__name__}") from e
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise DeviceConfigUnreadable(f"{path}: not a mapping")
+    return data
+
+
 def save_device_setting(section: str, key: str, value: Any) -> bool:
     """Save a single device setting to the config store.
 
@@ -72,7 +102,9 @@ def save_device_setting(section: str, key: str, value: Any) -> bool:
         True if saved successfully.
     """
     try:
-        config = load_device_config()
+        # strict: a damaged store is never overwritten from a {} read
+        # (data loss: lora/owner settings wiped while "saved" was reported)
+        config = _load_strict()
         if section not in config:
             config[section] = {}
         config[section][key] = value
@@ -102,7 +134,7 @@ def save_device_settings(settings: Dict[str, Dict[str, Any]]) -> bool:
         True if saved successfully.
     """
     try:
-        config = load_device_config()
+        config = _load_strict()        # never overwrite a damaged store
         for section, values in settings.items():
             if section not in config:
                 config[section] = {}
