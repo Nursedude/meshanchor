@@ -102,6 +102,27 @@ def get_real_username() -> str:
     return os.environ.get('USER', 'unknown')
 
 
+def path_present(path, *, follow_symlinks: bool = True) -> bool:
+    """Strict existence for a reader that REPORTS state: True = present,
+    False ONLY when the path is missing (ENOENT, ENOTDIR). Every other
+    OSError RAISES — PermissionError, ELOOP, EIO.
+
+    Why not the pathlib existence test: Python 3.14 made it RETURN False on
+    a PermissionError (3.13 raised it; measured 2026-12-07 in MeshForge,
+    3.13.5 vs 3.14.10), so a reader mapping that False to a missing-state
+    turned an untraversable directory into "first run, nothing there".
+    Ported from MeshForge ``utils.paths.path_present`` (same body).
+    """
+    try:
+        if follow_symlinks:
+            os.stat(path)
+        else:
+            os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 # ============================================================================
 # Path classes
 # ============================================================================

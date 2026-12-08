@@ -519,3 +519,26 @@ class TestTopicConventions:
         assert profile.password == "large4cats"
         assert profile.encryption_key == "AQ=="
         assert profile.use_tls is True
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses a 0000 dir")
+def test_blocked_store_is_no_access_under_py314_exists(tmp_path, monkeypatch):
+    """Python 3.14's Path.exists() RETURNS False on EACCES (3.13 raised it;
+    measured 2026-12-07 in MeshForge, 3.13.5 vs 3.14.10). _read_store leaned
+    on the raise, so on 3.14 a blocked store read as ABSENT (problem None =
+    "no profiles yet"). Pinned on any interpreter via the 3.14 semantics."""
+    from src.utils import broker_profiles as bp
+    monkeypatch.setattr(Path, "exists", lambda self, *, follow_symlinks=True:
+                        os.path.exists(self) if follow_symlinks else os.path.lexists(self))
+    d = tmp_path / "cfg"
+    d.mkdir()
+    store = d / "broker_profiles.json"
+    store.write_text('{"profiles": {}}')
+    os.chmod(d, 0o000)
+    try:
+        assert store.exists() is False             # the 3.14 trap is live
+        with patch('src.utils.broker_profiles._get_profiles_path', return_value=store):
+            problem = bp.profile_store_problem()
+        assert problem is not None and problem.startswith(bp.STORE_NO_ACCESS), problem
+    finally:
+        os.chmod(d, 0o700)

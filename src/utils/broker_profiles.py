@@ -39,7 +39,7 @@ from utils.mqtt_defaults import (
     MESHTASTIC_PUBLIC_USERNAME,
 )
 
-from utils.paths import get_real_user_home, atomic_write_text
+from utils.paths import get_real_user_home, atomic_write_text, path_present
 from utils.service_check import check_service as _check_service, apply_config_and_restart as _apply_config_and_restart, enable_service as _enable_service
 
 logger = logging.getLogger(__name__)
@@ -603,7 +603,10 @@ def _read_store(path: Path) -> Tuple[Optional[str], Dict[str, BrokerProfile], Di
     A minimal guard until MeshForge's F8 v2 store hardening is ported.
     """
     try:
-        if not path.exists():
+        # path_present, NOT exists(): Python 3.14's exists() RETURNS False on
+        # PermissionError (3.13 raised), so a blocked store read as absent
+        # (problem None) — ported from MeshForge 2026-12-07
+        if not path_present(path):
             return None, {}, {}
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -652,7 +655,11 @@ def move_unreadable_profile_store() -> Optional[Path]:
         logger.warning("Broker profile store %s is a symlink — not moved", path)
         return None
     n = 1
-    while (backup := path.with_name(f"{path.name}.unreadable.{n}")).exists():
+    # path_present (lstat), NOT exists(): a dangling-symlink backup name is
+    # TAKEN (exists() followed it → False → rename replaced it), and on 3.14
+    # an EACCES read "free"; raising here = reset fails, nothing changed
+    while path_present(backup := path.with_name(f"{path.name}.unreadable.{n}"),
+                       follow_symlinks=False):
         n += 1
     os.rename(path, backup)
     try:

@@ -223,3 +223,14 @@ def test_reach_never_says_nothing_serves_when_a_sibling_does():
         text = "\n".join(h._reach_lines(p))
     assert "01-meshanchor.conf" in text
     assert "Install Mosquitto Config first" not in text and "nothing" not in text.lower()
+
+
+def test_move_aside_never_replaces_a_dangling_symlink_backup_name(store, tmp_path):
+    """A dangling `.unreadable.1` symlink is a TAKEN name: exists() followed
+    it, read False and os.rename REPLACED it (path_present port review, 12-07)."""
+    taken = store.with_name(store.name + ".unreadable.1")
+    taken.symlink_to(tmp_path / "nowhere")
+    store.write_text("{corrupt")
+    backup = bp.move_unreadable_profile_store()
+    assert backup == store.with_name(store.name + ".unreadable.2")
+    assert taken.is_symlink() and backup.read_text() == "{corrupt"

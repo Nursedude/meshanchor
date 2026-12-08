@@ -391,3 +391,101 @@ class TestInstanceNameUnreadableLeavesAWitness:
             with caplog.at_level("WARNING", logger="utils.paths"):
                 assert ReticulumPaths.get_configured_instance_name() == "default"
         assert not [r for r in caplog.records if "unreadable" in r.getMessage()]
+
+
+# ── path_present: strict existence (Python 3.14 exists() swallows EACCES) ────
+# Ported from MeshForge tests/test_paths.py (2026-12-07). 3.13.5 Path.exists()
+# RAISED PermissionError under a 0000 dir; 3.14.10 RETURNS False.
+
+_ROOT = os.geteuid() == 0
+
+
+def py314_exists(self, *, follow_symlinks=True):
+    """Python 3.14's Path.exists() semantics on ANY interpreter."""
+    return os.path.exists(self) if follow_symlinks else os.path.lexists(self)
+
+
+@pytest.mark.parametrize("impl", ["paths", "mqtt_settings"])
+def test_strict_existence_twins_share_one_errno_table(tmp_path, monkeypatch, impl):
+    """mqtt_settings may import the stdlib only, so it carries a TWIN of
+    path_present; both must answer every state identically (hfm #5)."""
+    if impl == "paths":
+        from utils.paths import path_present as present
+    else:
+        from monitoring.mqtt_settings import _present as present
+    monkeypatch.setattr(Path, "exists", py314_exists)   # neither may lean on it
+    f = tmp_path / "f"
+    f.write_text("x")
+    assert present(f) is True
+    assert present(tmp_path / "missing") is False
+    assert present(f / "under-a-file") is False          # ENOTDIR = absent
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    with pytest.raises(OSError):                         # ELOOP: broken, not absent
+        present(loop)
+    assert present(loop, follow_symlinks=False) is True
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "nowhere")
+    assert present(dangling) is False
+    assert present(dangling, follow_symlinks=False) is True
+    if not _ROOT:
+        d = tmp_path / "d"
+        d.mkdir()
+        (d / "x").write_text("x")
+        os.chmod(d, 0o000)
+        try:
+            assert (d / "x").exists() is False           # the 3.14 trap is live
+            with pytest.raises(PermissionError):
+                present(d / "x")
+        finally:
+            os.chmod(d, 0o700)
+
+
+#: COUNTED per (file, stripped probe line), FROZEN, may only SHRINK — the
+#: MeshAnchor sites of the class not yet converted (2026-12-07).
+EXISTS_ABSENT_BASELINE = {
+    ("src/utils/user_unit_templates.py", "if not path.exists():"): 1,
+    ("src/utils/meshtasticd_overlay.py", "if not config_d.is_dir():"): 1,
+}
+
+_PROBE = (r"\.(exists|is_file|is_dir)\((follow_symlinks=\w+)?\)"
+          r"|os\.path\.(exists|isfile|isdir|lexists)\(")
+_STATE = r"""["'][a-z_]*(absent|unset)["']|\b[A-Z_]*ABSENT\b|\bUNSET\b"""
+
+
+def _exists_absent_sites():
+    import collections
+    import re
+    root = Path(__file__).resolve().parent.parent
+    probe, state = re.compile(_PROBE), re.compile(_STATE)
+    hits = collections.Counter()
+    for top in ("src", "scripts"):
+        for py in sorted((root / top).rglob("*.py")):
+            lines = py.read_text(encoding="utf-8", errors="replace").splitlines()
+            for i, line in enumerate(lines):
+                if not probe.search(line.split("#", 1)[0]):
+                    continue
+                window = [l.split("#", 1)[0] for l in lines[max(0, i - 2):i + 4]]
+                if any(state.search(w) for w in window):
+                    hits[(str(py.relative_to(root)), line.strip())] += 1
+    return hits
+
+
+def test_no_reader_maps_exists_false_to_absent():
+    """Guard (ported): an existence probe within 2 lines before / 3 after an
+    absent/unset state, in src/ or scripts/ — those probes return False on
+    EACCES (Path.* since 3.14, os.path.* always). Use utils.paths.path_present.
+    BLIND to a state held in a variable or mapped later, and to state words
+    outside this vocabulary (see MeshForge's per-reader matrix)."""
+    hits = _exists_absent_sites()
+    new = sorted(f"{k} ×{n - EXISTS_ABSENT_BASELINE.get(k, 0)}"
+                 for k, n in hits.items() if n > EXISTS_ABSENT_BASELINE.get(k, 0))
+    assert not new, ("existence probe feeding an absent/unset state (EACCES "
+                     f"reads False) — use utils.paths.path_present: {new}")
+
+
+def test_exists_absent_baseline_only_shrinks():
+    hits = _exists_absent_sites()
+    stale = sorted(f"{k}: baseline {n}, now {hits.get(k, 0)}"
+                   for k, n in EXISTS_ABSENT_BASELINE.items() if hits.get(k, 0) < n)
+    assert not stale, f"lower/remove fixed sites in EXISTS_ABSENT_BASELINE: {stale}"
