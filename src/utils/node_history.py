@@ -72,6 +72,12 @@ DEFAULT_DIRECTORY_MAX_ROWS = 50_000                    # hard cap, LRU evict
 # Local origins always write; a local sighting still promotes immediately;
 # a clock that stepped backward re-syncs instead of freezing the row. Must
 # stay far below DEFAULT_DIRECTORY_RETENTION_EXTERNAL (pinned by a test).
+# Only the RE-STAMP is throttled: a changed position/name/role/hardware/
+# protocol_meta or a newer radio_heard always writes (review r1 #2).
+# Consequences, by design: an external row's last_seen (and so the
+# directory's last_seen_age_s) lags its newest sighting by up to this
+# window; its obs_count counts refreshes (≤1/window), not collect cycles;
+# an external→external origin promotion waits for the next refresh.
 DIRECTORY_EXTERNAL_REFRESH_S = 3600
 
 # Cap rows deleted per prune BATCH (single transaction). Without this,
@@ -531,6 +537,20 @@ class NodeHistoryDB:
             WHERE excluded.source_origin NOT IN ({external_list})
                OR excluded.last_seen - nodes.last_seen >= {refresh_s}
                OR excluded.last_seen < nodes.last_seen
+               -- review r1 #2: throttle the RE-STAMP, never news. Mirrors
+               -- the SET's "no news" rules (NULL position / '' text keep).
+               OR (excluded.last_lat IS NOT NULL AND excluded.last_lat IS NOT nodes.last_lat)
+               OR (excluded.last_lon IS NOT NULL AND excluded.last_lon IS NOT nodes.last_lon)
+               OR (excluded.last_altitude IS NOT NULL
+                   AND excluded.last_altitude IS NOT nodes.last_altitude)
+               OR (excluded.name != '' AND excluded.name IS NOT nodes.name)
+               OR (excluded.role != '' AND excluded.role IS NOT nodes.role)
+               OR (excluded.hardware != '' AND excluded.hardware IS NOT nodes.hardware)
+               OR (excluded.protocol_meta != ''
+                   AND excluded.protocol_meta IS NOT nodes.protocol_meta)
+               OR (excluded.radio_heard IS NOT NULL
+                   AND (nodes.radio_heard IS NULL
+                        OR excluded.radio_heard > nodes.radio_heard))
         """
 
         touched = 0

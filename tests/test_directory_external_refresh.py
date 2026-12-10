@@ -98,3 +98,42 @@ def test_skips_are_counted_and_surface_in_directory_stats(hist):
 def test_return_counts_rows_actually_written(hist):
     hist._apply_features_to_directory([_feat("a"), _feat("b")], T0)
     assert hist._apply_features_to_directory([_feat("a"), _feat("b")], T0 + 300) == 0
+
+
+# ── review r1 #2: the throttle skips RE-STAMPS, never content ──────────────
+
+def _nopos(nid, **kw):
+    f = _feat(nid, **kw)
+    f["geometry"] = {}
+    return f
+
+
+def test_new_position_inside_window_lands(hist):
+    hist._apply_features_to_directory([_nopos("a")], T0)
+    hist._apply_features_to_directory([_feat("a", lat=20.5)], T0 + 300)
+    last_seen, obs, _o, lat = _row(hist, "a")
+    assert (last_seen, obs, lat) == (T0 + 300, 2, 20.5)
+
+
+def test_moved_position_inside_window_lands(hist):
+    hist._apply_features_to_directory([_feat("a", lat=19.4)], T0)
+    hist._apply_features_to_directory([_feat("a", lat=19.9)], T0 + 300)
+    assert _row(hist, "a")[3] == 19.9
+
+
+def test_rename_inside_window_lands(hist):
+    hist._apply_features_to_directory([_feat("a", name="old")], T0)
+    hist._apply_features_to_directory([_feat("a", name="new")], T0 + 300)
+    conn = hist._connect()
+    try:
+        name = conn.execute("SELECT name FROM nodes WHERE node_id='a'").fetchone()[0]
+    finally:
+        conn.close()
+    assert name == "new"
+
+
+def test_a_positionless_resighting_is_not_a_change(hist):
+    # COALESCE keeps the known fix: a NULL position is "no news", not a change.
+    hist._apply_features_to_directory([_feat("a")], T0)
+    hist._apply_features_to_directory([_nopos("a")], T0 + 300)
+    assert _row(hist, "a")[:2] == (T0, 1)

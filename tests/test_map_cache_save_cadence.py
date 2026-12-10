@@ -1,7 +1,11 @@
-"""the SoT lab Pi SD-card writes — the map's last-known cache has ONE writer
-(the map service) and is written at most once per ``CACHE_SAVE_MIN_INTERVAL_S``.
+"""Map SD-card writes — the map's last-known cache has ONE writer (the map
+service) and is written at most once per ``CACHE_SAVE_MIN_INTERVAL_S``.
 
-MEASURED 2026-12-02 08:57–09:12 HST on the SoT lab Pi (map PID 56008, strace -s 0
+Ported from MeshForge 117aed9d (2026-12-09). MA's own number: MEASURED on
+meshanchor-server, the map service wrote ~17.6 GB/day, ~34 MB per collect in
+map_nodes.geojson. The paragraph below is MeshForge's ORIGIN measurement:
+
+MF MEASURED 2026-12-02 08:57–09:12 HST on the SoT lab Pi (map PID 56008, strace -s 0
 + /proc/<pid>/io every 10 s, 15 min): four ~29 MB write bursts, each one a full
 ``map_nodes.geojson.tmp`` write + fsync (29.9 MB in ~3,650 write() calls);
 ``node_history.db`` + WAL took ~270 KB per cycle. ≈ 11–13 GB/day from one
@@ -338,3 +342,39 @@ def test_the_write_is_fsynced(owner, clock):
     with patch.object(lkc.os, "fsync", wraps=lkc.os.fsync) as fs:
         owner.save(_geo(1))
     assert fs.call_count == 1
+
+
+# ── 9. a replay is never saved (review r1 #1, MF H12 F4 — MA port gap) ─────
+
+def _all_dark(c):
+    """Stub every live source empty so _collect_locked falls to Source 7."""
+    for name in dir(c):
+        if (name.startswith("_collect_") and callable(getattr(c, name))
+                and name not in ("_collect_locked", "_collect_lock")):
+            setattr(c, name, lambda *a, **k: [])
+    c._collect_meshcore_self = lambda *a, **k: None   # one feature or None
+    return c
+
+
+def test_a_replayed_cache_is_not_resaved(tmp_path, clock):
+    c = _all_dark(_collector(tmp_path, persist_cache=True))
+    c._save_cache(_geo(3))                       # the last live snapshot
+    before = c.get_cache_persist_stats()
+    held = c._last_known._latest_mono
+    for _ in range(3):                           # blind for 3 cycles
+        clock.t += 300
+        geo = c._collect_locked()
+        assert len(geo["features"]) == 3         # the replay is served
+    after = c.get_cache_persist_stats()
+    assert (after["saves"], after["skipped"]) == (before["saves"], before["skipped"])
+    assert c._last_known._latest_mono == held    # its age keeps growing
+    assert c._cache_replays == 3                 # the witness
+    assert after["replays"] == 3                 # …and it is READABLE
+
+
+def test_a_live_cycle_still_saves(tmp_path, clock):
+    c = _all_dark(_collector(tmp_path, persist_cache=True))
+    c._collect_meshtasticd = lambda *a, **k: _geo(2)["features"]
+    c._collect_locked()
+    assert c.get_cache_persist_stats()["saves"] == 1
+    assert getattr(c, "_cache_replays", 0) == 0

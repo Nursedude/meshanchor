@@ -513,6 +513,7 @@ class MapDataCollector(
 
         # Source 7: Last-known cache (fill gaps). node_tracker tier — the
         # cache is whatever this box has previously seen locally.
+        replayed_cache = False  # MF H12 F4: a replay is never re-saved (below)
         if not features:
             # The cache is not this cycle's radio: no H14 stamp survives it.
             cache_features = self._tag_source_origin(
@@ -521,6 +522,7 @@ class MapDataCollector(
                 fid = (f.get("properties") or {}).get("id", "") if isinstance(f, dict) else ""
                 if fid:
                     features[fid] = f
+            replayed_cache = bool(features)
 
         sources = self._get_source_summary(
             tcp_features, mqtt_features, tracker_features, aredn_features,
@@ -562,7 +564,13 @@ class MapDataCollector(
         # Cache result
         self._cached_geojson = geojson
         self._last_collect = time.time()
-        self._save_cache(geojson)
+        # Re-saving a REPLAY would restamp the held snapshot's age every cycle,
+        # so a blind box's cache never expires at 24 h and keeps rewriting
+        # 34 MB (MF H12 review F4; MA port review r1 2026-12-09). Count it.
+        if not replayed_cache:
+            self._save_cache(geojson)
+        else:
+            self._cache_replays = getattr(self, "_cache_replays", 0) + 1  # witness
 
         # Record to history database. Pass BOTH positioned features AND
         # position-less nodes (synthesized into geometry-less features)
@@ -1311,8 +1319,13 @@ class MapDataCollector(
         return self._last_known.flush()
 
     def get_cache_persist_stats(self) -> Dict[str, Any]:
-        """Last-known-cache write cadence → /api/status.cache_persist."""
-        return self._last_known.stats()
+        """Last-known-cache write cadence → /api/status.cache_persist.
+
+        ``replays``: blind cycles that served the cache and (by design) did
+        NOT re-save it — the witness for the H12 F4 gate in _collect_locked."""
+        stats = dict(self._last_known.stats())
+        stats["replays"] = getattr(self, "_cache_replays", 0)
+        return stats
 
     def _get_source_summary(
         self, tcp: List, mqtt: List, tracker: List, aredn: List = None,

@@ -3,7 +3,12 @@
 A FALLBACK: ``MapDataCollector`` reads it only when every other source came
 back empty, and ``load`` marks anything older than 15 min offline/"cached".
 
-MEASURED 2026-12-02 (strace -s 0 + /proc/<pid>/io, 15 min, the SoT lab Pi):
+Ported from MeshForge 117aed9d. MA's own number — MEASURED 2026-12-09 on
+meshanchor-server (/proc/<pid>/io, 7h24m): the map service wrote ~17.6 GB/day,
+~34 MB of it per ~5 min collect in this file. The ORIGIN measurement below is
+MeshForge's, on a MeshForge box — not this repo's:
+
+MF MEASURED 2026-12-02 (strace -s 0 + /proc/<pid>/io, 15 min, the SoT lab Pi):
 rewriting it every collect cycle — ~30 MB + fsync per ~5 min — was ~99% of
 the map's SD-card writes, 11-13 GB/day. So:
 
