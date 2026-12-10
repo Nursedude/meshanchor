@@ -274,6 +274,19 @@ class StatusEndpointsMixin:
                 logger.debug(f"directory stats lookup failed: {e}")
                 status["directory"] = None
 
+        # Last-known-cache write cadence (map SD writes, MF 117aed9d port
+        # 2026-12-09): the 34 MB map_nodes.geojson is written at most once per
+        # interval; saves/skipped/errors make that observable without strace.
+        try:
+            if self.collector and hasattr(self.collector, "get_cache_persist_stats"):
+                cp = self.collector.get_cache_persist_stats()
+                # Only a dict is JSON-safe here; anything else would 500 the
+                # WHOLE /api/status, not just this block.
+                if isinstance(cp, dict):
+                    status["cache_persist"] = cp
+        except Exception as e:
+            logger.debug(f"cache_persist stats lookup failed: {e}")
+
         # Include radio connection status
         status["radio"] = self._get_radio_status_summary()
 

@@ -41,6 +41,9 @@ _RNS, _HAS_RNS = safe_import('RNS')
 _msgpack, _HAS_MSGPACK = safe_import('msgpack')
 
 
+# Last-known cache (single owner, throttled save, witness): _map_last_known_cache.
+# Port of MeshForge 117aed9d (2026-12-02).
+from utils._map_last_known_cache import LastKnownCache  # noqa: E402
 from utils._map_collector_rns import RNSDataCollectorMixin
 from utils._map_collector_meshtastic import MeshtasticDataCollectorMixin
 from utils._map_collector_meshcore_public import MeshCorePublicCollectorMixin
@@ -107,7 +110,11 @@ class MapDataCollector(
     DAEMON_RADIO_TTL_SECONDS = 10.0
 
     def __init__(self, cache_dir: Optional[Path] = None, enable_history: bool = True,
-                 meshtastic_enabled: bool = True, meshforge_maps_enabled: bool = True):
+                 meshtastic_enabled: bool = True, meshforge_maps_enabled: bool = True,
+                 persist_cache: bool = False):
+        """``persist_cache``: True ONLY for the map service, the one writer of
+        ``map_nodes.geojson``; every other collector reads it (refuse by
+        default — see _map_last_known_cache)."""
         # Phase 1 of MeshCore-primary TUI rework: when the active deployment
         # profile disables Meshtastic, skip meshtasticd polling entirely.
         # MeshCore is treated as a first-class source via _collect_meshcore().
@@ -126,6 +133,7 @@ class MapDataCollector(
 
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._cache_file = self._cache_dir / "map_nodes.geojson"
+        self._last_known = LastKnownCache(self._cache_file, persist=persist_cache)
         self._last_collect: Optional[float] = None
         self._cached_geojson: Optional[Dict] = None
         # Serializes expensive collect() runs when ThreadingHTTPServer
@@ -1287,43 +1295,24 @@ class MapDataCollector(
             return []
 
     def _load_cache(self) -> List[Dict]:
-        """Load last-known node state from disk cache."""
-        if self._cache_file.exists():
-            try:
-                age = time.time() - self._cache_file.stat().st_mtime
-                if age < 86400:  # Less than 24 hours old
-                    with open(self._cache_file) as f:
-                        data = json.load(f)
-                    if data.get("type") == "FeatureCollection":
-                        # Mark all cached nodes as potentially offline
-                        for feature in data.get("features", []):
-                            if age > 900:  # 15 minutes
-                                feature["properties"]["is_online"] = False
-                                feature["properties"]["last_seen"] = "cached"
-                        return data.get("features", [])
-            except Exception as e:
-                logger.debug(f"Cache load error: {e}")
-        return []
+        """Last-known node state from disk (Source 7) — LastKnownCache.load."""
+        return self._last_known.load()
 
     def _save_cache(self, geojson: Dict) -> None:
-        """Persist current node state to disk atomically (tmp + fsync +
-        os.replace) so a crash / power-cut mid-write can't leave torn JSON that
-        _load_cache silently reads as [] → an empty cold-start map.
-        (QA audit 2026-07-06.)"""
-        tmp = self._cache_file.with_suffix(self._cache_file.suffix + '.tmp')
-        try:
-            with open(tmp, 'w') as f:
-                json.dump(geojson, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self._cache_file)
-        except Exception as e:
-            logger.debug(f"Cache save error: {e}")
-            try:
-                if tmp.exists():
-                    tmp.unlink()
-            except OSError:
-                pass
+        """Throttled, atomic persist — LastKnownCache.save.
+
+        MEASURED 2026-12-09 on meshanchor-server (/proc/<pid>/io): rewriting
+        the 34 MB map_nodes.geojson every ~5 min collect was ~9.8 of the
+        map service's 17.6 GB/day of SD writes."""
+        self._last_known.save(geojson)
+
+    def flush_cache(self) -> bool:
+        """Write the latest snapshot now (service stop) — LastKnownCache.flush."""
+        return self._last_known.flush()
+
+    def get_cache_persist_stats(self) -> Dict[str, Any]:
+        """Last-known-cache write cadence → /api/status.cache_persist."""
+        return self._last_known.stats()
 
     def _get_source_summary(
         self, tcp: List, mqtt: List, tracker: List, aredn: List = None,

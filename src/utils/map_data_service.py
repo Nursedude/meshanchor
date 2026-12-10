@@ -260,7 +260,9 @@ class MapServer:
                 "meshtastic_enabled=True for backward compatibility", e,
             )
 
-        self.collector = MapDataCollector(meshtastic_enabled=meshtastic_enabled)
+        # The map service is the ONE writer of map_nodes.geojson (MF 117aed9d).
+        self.collector = MapDataCollector(meshtastic_enabled=meshtastic_enabled,
+                                          persist_cache=True)
         self._server: Optional[MapHTTPServer] = None  # only via _make_http_server()
         self._terrain_warm_started = False
         self._thread: Optional[threading.Thread] = None
@@ -422,6 +424,13 @@ class MapServer:
             self.collector.stop_periodic_refresh()
         except Exception as e:
             logger.debug(f"Error stopping periodic refresh: {e}")
+        # Last-known cache is written at most every 30 min; flush the latest
+        # snapshot once on stop so a clean restart replays current state.
+        try:
+            if not self.collector.flush_cache():
+                logger.warning("Last-known cache flush on stop failed")
+        except Exception as e:
+            logger.warning(f"Last-known cache flush on stop failed: {e}")
 
     def start(self):
         """Start server (blocking)."""

@@ -64,6 +64,16 @@ DEFAULT_DIRECTORY_RETENTION_LOCAL = 30 * 24 * 3600     # 30 days
 DEFAULT_DIRECTORY_RETENTION_EXTERNAL = 7 * 24 * 3600   # 7 days
 DEFAULT_DIRECTORY_MAX_ROWS = 50_000                    # hard cap, LRU evict
 
+# An EXTERNAL-bulk re-sighting of an existing row re-stamps it at most once
+# per this window (SD writes, 2026-12-09). MEASURED on meshanchor-server: the
+# map service wrote 17.6 GB/day; re-stamping all ~50k meshcore_public rows
+# every ~5 min collect cost ~13 MB of WAL+checkpoint per cycle, although the
+# public payload itself refreshes hourly (meshcore_public_cache_ttl_sec).
+# Local origins always write; a local sighting still promotes immediately;
+# a clock that stepped backward re-syncs instead of freezing the row. Must
+# stay far below DEFAULT_DIRECTORY_RETENTION_EXTERNAL (pinned by a test).
+DIRECTORY_EXTERNAL_REFRESH_S = 3600
+
 # Cap rows deleted per prune BATCH (single transaction). Without this,
 # a retention shrink (e.g. observation-stream cut 7d → 48h) on a fleet
 # box that's been accumulating for weeks does ONE giant DELETE →
@@ -236,6 +246,8 @@ class NodeHistoryDB:
         # 0 disables; tests that want deterministic timing override.
         self._last_prune_ts: float = 0.0
         self._prune_interval_seconds: int = 3600
+        # Witness for the external refresh throttle (honest_failure_modes #9).
+        self._external_refresh_skipped: int = 0
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -483,6 +495,10 @@ class NodeHistoryDB:
             )
             + " ELSE 10 END"
         )
+        # External re-sighting throttle (DIRECTORY_EXTERNAL_REFRESH_S). Fixed
+        # identifiers, sorted for a stable statement — no quotes, no injection.
+        external_list = ", ".join(f"'{o}'" for o in sorted(EXTERNAL_BULK_ORIGINS))
+        refresh_s = float(DIRECTORY_EXTERNAL_REFRESH_S)
         sql = f"""
             INSERT INTO nodes (
                 network, node_id, first_seen, last_seen,
@@ -512,15 +528,21 @@ class NodeHistoryDB:
                     ELSE MAX(nodes.radio_heard, excluded.radio_heard)
                 END,
                 obs_count = nodes.obs_count + 1
+            WHERE excluded.source_origin NOT IN ({external_list})
+               OR excluded.last_seen - nodes.last_seen >= {refresh_s}
+               OR excluded.last_seen < nodes.last_seen
         """
 
         touched = 0
         with self._lock:
             conn = self._connect()
             try:
+                before = conn.total_changes
                 conn.executemany(sql, rows)
                 conn.commit()
-                touched = len(rows)
+                # A throttled conflict changes nothing: count what was WRITTEN.
+                touched = conn.total_changes - before
+                self._external_refresh_skipped += len(rows) - touched
             except sqlite3.Error as e:
                 logger.error(f"Directory UPSERT failed: {e}")
                 touched = 0
@@ -1073,6 +1095,10 @@ class NodeHistoryDB:
 
                 return {
                     "total": total,
+                    # Cumulative external re-sightings NOT re-stamped (this
+                    # process) — the throttle's witness.
+                    "external_refresh_skipped": self._external_refresh_skipped,
+                    "external_refresh_s": DIRECTORY_EXTERNAL_REFRESH_S,
                     "with_position": with_position,
                     "without_position": total - with_position,
                     "by_network": by_network,
