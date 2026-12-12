@@ -36,6 +36,20 @@ if SRC_DIR not in sys.path:
 from utils.meshforge_maps_client import MeshforgeMapsClient
 
 
+@pytest.fixture(autouse=True)
+def _seal_meshcore_public():
+    """No test here may reach map.meshcore.dev or the operator's real
+    ~/.cache/meshanchor cache. The _collect_locked tests below stub every
+    source EXCEPT this one, so each made a real HTTPS fetch; a slow upstream
+    hung them to the 600 s pytest-timeout (MA-BREAD, 2026-12-08). Same seal
+    as test_map_data_collector.py's _stub_external_collectors."""
+    with patch(
+        "utils.map_data_collector.MapDataCollector._collect_meshcore_public",
+        return_value=[],
+    ):
+        yield
+
+
 def _fake_response(payload: dict, status: int = 200) -> MagicMock:
     body = json.dumps(payload).encode("utf-8")
     cm = MagicMock()

@@ -23,6 +23,9 @@ Settings (~/.config/meshanchor/map_settings.json):
     - meshcore_public_enabled (bool, default True)
     - meshcore_public_cache_ttl_sec (int, default 3600)
     - meshcore_public_max_nodes (int, default 50000 — soft cap)
+    - meshcore_public_fetch_timeout_sec (int, default 30 — per socket recv)
+    - meshcore_public_max_seconds (int, default 30 — TOTAL body-read
+      deadline; <= 0 or unparseable falls back to the default)
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from utils._bounded_read import bounded_read
 from utils.paths import get_real_user_home
 from utils.safe_import import safe_import
 
@@ -49,6 +53,10 @@ DEFAULT_MESHCORE_PUBLIC_URL = (
 )
 DEFAULT_CACHE_TTL_SEC = 3600  # 1 hour
 DEFAULT_FETCH_TIMEOUT_SEC = 30
+# TOTAL wall-clock for the body read (monotonic, via bounded_read). The socket
+# timeout above fires only on a full stall; a steady trickle reads unbounded
+# (MeshForge 2026-06-26: map.meshcore.dev took 533 s on one read, `3da5b40b`).
+DEFAULT_FETCH_MAX_SECONDS = 30
 DEFAULT_MAX_NODES = 50_000  # soft safety cap
 # Hard byte cap on the PUBLIC (hostile-by-assumption) meshcore.dev body. Real
 # payload is ~12 MB (~42k nodes); 48 MB is 4x headroom. Without this, a
@@ -66,7 +74,9 @@ def _safe_int(value, default: int) -> int:
     cycle. (QA audit 2026-07-06.)"""
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: json.loads accepts ``Infinity`` / ``1e999`` -> inf,
+        # and int(inf) raised out of the whole collect (Fable r1 2026-12-08).
         return default
 
 
@@ -103,6 +113,9 @@ class MeshCorePublicCollectorMixin:
                 "meshcore_public_fetch_timeout_sec",
                 DEFAULT_FETCH_TIMEOUT_SEC,
             ), DEFAULT_FETCH_TIMEOUT_SEC),
+            "max_seconds": _safe_int(settings.get(
+                "meshcore_public_max_seconds", DEFAULT_FETCH_MAX_SECONDS,
+            ), DEFAULT_FETCH_MAX_SECONDS),
         }
 
     def _collect_meshcore_public(self) -> List[Dict]:
@@ -153,8 +166,15 @@ class MeshCorePublicCollectorMixin:
                     url,
                     headers={"User-Agent": "MeshAnchor/0.1 (+map.meshcore.dev fetcher)"},
                 )
+                max_total = cfg.get("max_seconds", DEFAULT_FETCH_MAX_SECONDS)
+                if max_total <= 0:  # bounded_read refuses a non-positive deadline
+                    max_total = DEFAULT_FETCH_MAX_SECONDS
+                # Past the total deadline bounded_read raises TimeoutError (an
+                # OSError) -> the except below serves stale cache.
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    raw = resp.read(MAX_MESHCORE_PUBLIC_BYTES + 1)
+                    raw = bounded_read(
+                        resp, max_total, cap=MAX_MESHCORE_PUBLIC_BYTES + 1,
+                    )
                 if len(raw) > MAX_MESHCORE_PUBLIC_BYTES:
                     logger.warning(
                         "meshcore_public: response exceeded %d bytes — rejecting "

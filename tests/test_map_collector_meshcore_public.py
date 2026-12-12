@@ -101,7 +101,8 @@ class TestMeshCorePublicCollector:
         with patch(
             "src.utils._map_collector_meshcore_public.urllib.request.urlopen"
         ) as mock_open:
-            mock_open.return_value.__enter__.return_value.read.return_value = raw
+            # body then EOF — the fetch reads in bounded chunks until b"".
+            mock_open.return_value.__enter__.return_value.read.side_effect = [raw, b""]
             features = host._collect_meshcore_public()
         # 2 valid, 2 skipped (one bad coords, one no coords)
         assert len(features) == 2
@@ -149,7 +150,9 @@ class TestMeshCorePublicCollector:
         with patch(
             "src.utils._map_collector_meshcore_public.urllib.request.urlopen"
         ) as mock_open:
-            mock_open.return_value.__enter__.return_value.read.return_value = b"not msgpack \xff\xff"
+            mock_open.return_value.__enter__.return_value.read.side_effect = [
+                b"not msgpack \xff\xff", b"",
+            ]
             features = host._collect_meshcore_public()
         assert features == []
 
@@ -160,10 +163,12 @@ class TestMeshCorePublicCollector:
         with patch(
             "src.utils._map_collector_meshcore_public.urllib.request.urlopen"
         ) as mock_open:
-            mock_open.return_value.__enter__.return_value.read.return_value = raw
+            # body then EOF — the fetch reads in bounded chunks until b"".
+            mock_open.return_value.__enter__.return_value.read.side_effect = [raw, b""]
             features = host._collect_meshcore_public()
-        # Capped at 50 records iterated; some may be invalid → <= 50
-        assert len(features) <= 50
+        # Capped at 50 records iterated; some may be invalid → <= 50.
+        # > 0 so an empty (failed) fetch cannot pass this vacuously.
+        assert 0 < len(features) <= 50
 
     def test_fetch_failure_no_cache_returns_empty(self, host):
         with patch(
@@ -181,7 +186,8 @@ class TestMeshCorePublicCollector:
         with patch(
             "src.utils._map_collector_meshcore_public.urllib.request.urlopen"
         ) as mock_open:
-            mock_open.return_value.__enter__.return_value.read.return_value = raw
+            # body then EOF — the fetch reads in bounded chunks until b"".
+            mock_open.return_value.__enter__.return_value.read.side_effect = [raw, b""]
             features = host._collect_meshcore_public()
         assert len(features) == 1
         assert features[0]["properties"]["pubkey"] == "aabbcc"
@@ -232,3 +238,101 @@ class TestCapKeepsFreshest:
         assert summary["meshcore_public_capped"] == {"kept": 50000, "of": 64139}
         c._meshcore_public_cap = None
         assert "meshcore_public_capped" not in c._get_source_summary([], [], [])
+
+
+class _TrickleResponse:
+    """A body that trickles STEADILY and never ends — each recv lands well inside
+    urlopen's per-socket timeout, so that timeout never fires (MF 2026-06-26:
+    map.meshcore.dev took 533 s on one read). Models HTTPResponse.read(n), which
+    blocks until n bytes arrive, by advancing a FAKE monotonic clock at
+    ``rate`` bytes/s — no real waiting, no network."""
+
+    def __init__(self, clock: list, rate: int = 64 * 1024):
+        self._clock = clock
+        self._rate = rate
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            raise AssertionError("unbounded read() of a never-ending body")
+        self._clock[0] += n / self._rate
+        return b"\x00" * n
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class TestTotalReadDeadline:
+    """MA-BREAD: the TOTAL fetch is bounded by a monotonic deadline, not only by
+    urlopen's per-recv timeout (MF `3da5b40b`, never ported)."""
+
+    @pytest.fixture
+    def trickle(self, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+        # 8 MB cap keeps the test small; at 64 KB/s the OLD single
+        # read(cap + 1) costs 128 fake seconds, well past a 30 s deadline.
+        monkeypatch.setattr(
+            "src.utils._map_collector_meshcore_public.MAX_MESHCORE_PUBLIC_BYTES",
+            8 * 1024 * 1024,
+        )
+        with patch(
+            "src.utils._map_collector_meshcore_public.urllib.request.urlopen",
+            return_value=_TrickleResponse(clock),
+        ):
+            yield clock
+
+    def test_trickling_source_is_cut_at_the_total_deadline(self, host, trickle):
+        start = trickle[0]
+        host._collect_meshcore_public()
+        elapsed = trickle[0] - start
+        # 30 s deadline + at most one in-flight chunk (256 KB at 64 KB/s = 4 s).
+        assert elapsed <= 30 + 4, (
+            f"fetch ran {elapsed:.0f} fake s — the total read is unbounded"
+        )
+
+    def test_deadline_serves_stale_cache(self, host, trickle):
+        host._cache_path.write_bytes(msgpack.packb(SAMPLE_RECORDS))
+        old = time.time() - 10000
+        import os as _os
+        _os.utime(host._cache_path, (old, old))
+        host._settings = {"meshcore_public_cache_ttl_sec": 60}
+        start = trickle[0]
+        features = host._collect_meshcore_public()
+        assert trickle[0] - start <= 30 + 4
+        assert len(features) == 2  # stale cache, not empty
+
+    # Fable r1 (2026-12-08) mutation survivors: the setting, the <= 0 guard
+    # and the oversize reject were untested.
+    def test_max_seconds_setting_is_honoured(self, host, trickle):
+        host._settings = {"meshcore_public_max_seconds": 10}
+        start = trickle[0]
+        host._collect_meshcore_public()
+        assert trickle[0] - start <= 10 + 4
+
+    @pytest.mark.parametrize("bad", [0, -5, "abc", float("inf"), None])
+    def test_unusable_max_seconds_falls_back_never_raises(self, host, trickle, bad):
+        host._settings = {"meshcore_public_max_seconds": bad}
+        start = trickle[0]
+        assert host._collect_meshcore_public() == []  # no cache, no raise
+        assert trickle[0] - start <= 30 + 4
+
+    def test_oversize_body_rejected_and_not_cached(self, host, monkeypatch):
+        # 8 MB cap is an exact multiple of the 256 KB read chunk: a cap of
+        # MAX (not MAX + 1) would truncate at exactly MAX, pass the size
+        # check, and cache a truncated body.
+        clock = [1000.0]
+        monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(
+            "src.utils._map_collector_meshcore_public.MAX_MESHCORE_PUBLIC_BYTES",
+            8 * 1024 * 1024,
+        )
+        fast = _TrickleResponse(clock, rate=1024 ** 3)  # ~instant, never EOF
+        with patch(
+            "src.utils._map_collector_meshcore_public.urllib.request.urlopen",
+            return_value=fast,
+        ):
+            assert host._collect_meshcore_public() == []
+        assert not host._cache_path.exists()
