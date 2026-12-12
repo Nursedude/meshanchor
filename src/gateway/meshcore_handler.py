@@ -302,6 +302,14 @@ class MeshCoreHandler(MeshCoreRadioOpsMixin, MeshCoreDmAckMixin, MeshCoreOracleM
             self._loop = None
 
     async def _async_run(self) -> None:
+        """Run the main loop; on ANY exit — return, exception, cancel —
+        DM watches still pending get a witness, never silence (Fable r5)."""
+        try:
+            await self._async_run_loop()
+        finally:
+            self._abandon_dm_acks_at_stop()
+
+    async def _async_run_loop(self) -> None:
         """
         Async main loop with auto-reconnect.
 
@@ -309,6 +317,9 @@ class MeshCoreHandler(MeshCoreRadioOpsMixin, MeshCoreDmAckMixin, MeshCoreOracleM
         message processing. Uses ReconnectStrategy for backoff.
         """
         while not self._stop_event.is_set():
+            # every iteration, connected or not: a DM watch whose window
+            # closes during a reconnect still gets its outcome (BIC-2 MA 1a)
+            self._sweep_dm_acks()
             try:
                 if not self._connected:
                     if not self._reconnect.should_retry():

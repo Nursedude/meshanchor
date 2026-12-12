@@ -22,9 +22,11 @@ pending-ack registry. The bridge/handler wiring lives in
 (send + ack correlation). Kill-switch: ``config.meshcore.dm_replies_enabled``.
 """
 
+import math
 import re
 import time
-from typing import Any, Dict, NamedTuple, Optional
+import unicodedata
+from typing import Any, Dict, List, NamedTuple, Optional
 
 # Bounded tag peeling: content arriving over the bridge carries 1-3 leading
 # wire tags (e.g. "[RNS:627f] [meshtastic ch2:!abc] @p4 hi"); 4 is headroom,
@@ -87,44 +89,151 @@ def parse_directed_reply(content: str) -> Optional[DirectedReply]:
     )
 
 
-class PendingDmAcks:
-    """Bounded registry of DM sends awaiting their MeshCore path ACK.
+# The companion firmware's own expected-ACK table: 8 slots, written
+# circularly in SEND order (MeshCore companion_radio MyMesh.h
+# EXPECTED_ACK_TABLE_SIZE / MyMesh.cpp RESP_CODE_SENT, read at tag
+# companion-v1.19.0, 2026-12-11). A 9th in-flight DM overwrites the oldest
+# send's slot, after which the radio can never report that one's ACK.
+RADIO_ACK_TABLE_SLOTS = 8
 
-    ``register`` stores the ``expected_ack`` hex from a send_msg result with
-    a monotonic deadline; ``pop`` claims it when the matching ACK event
-    arrives. Expired entries are pruned on every call — an ACK that never
-    comes simply ages out (no negative notice is emitted from absence:
-    a missing ACK is unobservable delivery, not proven failure, and radio
-    paths legitimately take retries). Only touched from the handler's single
-    asyncio loop, so no lock.
+
+class DmAckOutcome(NamedTuple):
+    """One watched DM's ending. ``kind`` is one of:
+
+    - ``delivered``    — the recipient's radio decoded it (the ACK is
+      end-to-end: only sender + recipient hold the key that makes the code)
+    - ``late``         — the same proof, arriving after the window closed
+    - ``no_ack_seen``  — the window closed with no ACK: UNKNOWN, never failed
+    - ``overwritten``  — the radio's ack table dropped this send's slot:
+      unobservable from here on
+    """
+    kind: str
+    code: str
+    ctx: Dict[str, Any]
+    window_s: float
+    elapsed_s: float
+    # overwritten only: "table" (8 later sends) or "same_code" (r4)
+    reason: str = ""
+
+
+class PendingDmAcks:
+    """Bounded registry of DM sends awaiting their end-to-end MeshCore ACK.
+
+    Every registered watch ends in one final reported outcome (BIC-2 MA
+    slice 1a, operator 12-11): ``match`` → delivered, ``expire`` →
+    no_ack_seen, ``register``/``note_send`` → overwritten — plus at most
+    one late correction: a no_ack_seen watch is kept in a bounded late ring,
+    and an ACK after the window reports ``late`` (Fable r2: the pair is by
+    design — "no receipt … it may still have arrived" then "✓ … late").
+    So outcome COUNTERS count events, not watches: expired + late can both
+    include one watch. Nothing ages out silently. The late count is what
+    sizes the window. One more shape (Fable r3): an ACK past the deadline
+    but before the next sweep reports ``late`` as that watch's only outcome
+    — a true statement, the sweep simply had not run yet.
+    Only touched from the handler's single asyncio loop, so no lock.
+
+    Overwrite is judged the way the radio does it: by SEND COUNT. Every DM
+    the companion sends takes the next of its ``RADIO_ACK_TABLE_SLOTS``
+    slots, watched or not, so every successful DM send must reach
+    ``register`` (watched) or ``note_send`` (unwatched). A watch with that
+    many later sends is unconfirmable. ⚠️ Sends by ANOTHER client of the
+    same companion are invisible here, so this is a lower bound on
+    overwrites — a watch may still read "no ack seen" when its slot is gone.
+    So is a failed send whose radio still transmitted (a lost response
+    frame / timeout): it reaches neither register nor note_send.
     """
 
-    def __init__(self, max_pending: int = 32):
+    def __init__(self, max_pending: int = RADIO_ACK_TABLE_SLOTS,
+                 late_keep: int = 32):
         self._max = max_pending
+        self._late_keep = late_keep
+        self._sends = 0                 # DM sends seen, watched or not
         self._pending: Dict[str, Dict[str, Any]] = {}
+        self._late: Dict[str, Dict[str, Any]] = {}
+
+    def _advance(self) -> List[DmAckOutcome]:
+        """Count one DM send; report watches whose radio slot it reused."""
+        self._sends += 1
+        now = time.monotonic()
+        out: List[DmAckOutcome] = []
+        for code in [c for c, e in self._pending.items()
+                     if self._sends - e["seq"] >= self._max]:
+            e = self._pending.pop(code)
+            out.append(DmAckOutcome("overwritten", code, e["ctx"],
+                                    e["window"], now - e["sent"], "table"))
+        return out
+
+    def note_send(self) -> List[DmAckOutcome]:
+        """An UNWATCHED DM went out: it still takes a radio ack slot."""
+        return self._advance()
 
     def register(self, code_hex: str, ctx: Dict[str, Any],
-                 timeout_s: float) -> None:
-        self.prune()
-        if len(self._pending) >= self._max:
-            # Evict the oldest-deadline entry rather than refuse: the newest
-            # send is the one the operator is watching right now.
-            oldest = min(self._pending, key=lambda k: self._pending[k]["deadline"])
-            del self._pending[oldest]
-        self._pending[code_hex.lower()] = {
-            "ctx": dict(ctx),
-            "deadline": time.monotonic() + max(2.0, timeout_s),
-        }
+                 timeout_s: float) -> List[DmAckOutcome]:
+        """Watch a send; return the watches its arrival overwrote.
 
-    def pop(self, code_hex: str) -> Optional[Dict[str, Any]]:
-        self.prune()
-        entry = self._pending.pop((code_hex or "").lower(), None)
-        return entry["ctx"] if entry else None
-
-    def prune(self) -> None:
+        Inputs are validated BEFORE any state changes (Fable r2): a bad ctx
+        or timeout raises with the registry untouched, so no watch it would
+        have overwritten disappears unreported."""
+        entry_ctx = dict(ctx)                       # raises on a non-mapping
+        if not math.isfinite(timeout_s):
+            raise ValueError(f"non-finite DM ack timeout {timeout_s!r}")
         now = time.monotonic()
-        for k in [k for k, v in self._pending.items() if v["deadline"] < now]:
-            del self._pending[k]
+        code = (code_hex or "").lower()
+        out: List[DmAckOutcome] = []
+        old = self._pending.pop(code, None)
+        if old is not None:
+            # same code twice: the radio cannot tell the sends apart
+            out.append(DmAckOutcome("overwritten", code, old["ctx"],
+                                    old["window"], now - old["sent"],
+                                    "same_code"))
+        # an earlier closed watch with this code already had its outcome;
+        # keeping it would let this send's ACK read as ITS late receipt
+        self._late.pop(code, None)
+        out.extend(self._advance())
+        window = max(2.0, timeout_s)
+        self._pending[code] = {"ctx": entry_ctx, "sent": now,
+                               "seq": self._sends, "window": window,
+                               "deadline": now + window}
+        return out
+
+    def match(self, code_hex: str) -> Optional[DmAckOutcome]:
+        """Claim an ACK code: delivered inside the window, late after it."""
+        code = (code_hex or "").lower()
+        if not code:
+            return None
+        now = time.monotonic()
+        e = self._pending.pop(code, None)
+        if e is not None:
+            kind = "delivered" if now <= e["deadline"] else "late"
+        else:
+            e = self._late.pop(code, None)
+            if e is None:
+                return None
+            kind = "late"
+        return DmAckOutcome(kind, code, e["ctx"], e["window"], now - e["sent"])
+
+    def expire(self) -> List[DmAckOutcome]:
+        """Close every watch past its deadline — each reported once."""
+        now = time.monotonic()
+        out: List[DmAckOutcome] = []
+        for code in [c for c, e in self._pending.items()
+                     if e["deadline"] < now]:
+            e = self._pending.pop(code)
+            out.append(DmAckOutcome("no_ack_seen", code, e["ctx"],
+                                    e["window"], now - e["sent"]))
+            self._late[code] = e
+            while len(self._late) > self._late_keep:
+                del self._late[next(iter(self._late))]
+        return out
+
+    def abandon(self) -> int:
+        """The watcher is stopping: drop every watch (and the late ring) and
+        return how many were still pending — the caller witnesses them.
+        Cleared so a re-entered loop never counts or sweeps them again."""
+        n = len(self._pending)
+        self._pending.clear()
+        self._late.clear()
+        return n
 
     def __len__(self) -> int:
         return len(self._pending)
@@ -157,6 +266,41 @@ class RecentTextDedup:
             del self._seen[oldest]
         self._seen[key] = now
         return hit
+
+
+NAME_WITHHELD = "(name withheld)"
+
+
+def notice_name(name: Any) -> str:
+    """A contact/origin name as it may appear in a mesh notice.
+
+    A name containing "ack" (Jack, Mack, KH6ACK) is WITHHELD (operator
+    12-11): a third-party mesh auto-responder answers on "ack" and its exact
+    trigger rule is unknown, so only full withholding is safe — the
+    2026-08-29 notice→bot→notice bounce (see ``_emit_dm_notice``).
+
+    Checked after NFKD with combining marks dropped (Fable r4: "Jáck",
+    "açk"), then NFKC casefold with every non-alphanumeric character
+    dropped (r3: fullwidth "ａｃｋ", "a<ZWSP>ck", "a<NUL>ck"), so a bot that
+    normalises cannot be fed one either. Over-withholding a name that spans
+    "a ck" is the accepted cost."""
+    s = str(name)
+    bare = "".join(ch for ch in unicodedata.normalize("NFKD", s)
+                   if not unicodedata.combining(ch))
+    folded = "".join(ch for ch in unicodedata.normalize("NFKC", bare).casefold()
+                     if ch.isalnum())
+    # and the ASCII-only reading (Fable r5: "aéck", "Aȼck" read "ack" to a
+    # bot that drops non-ASCII)
+    ascii_only = "".join(ch for ch in s.casefold() if ch.isascii() and ch.isalnum())
+    return NAME_WITHHELD if ("ack" in folded or "ack" in ascii_only) else s
+
+
+def notice_reason(err: Any) -> str:
+    """A companion error string as it may appear in a mesh notice: one that
+    would carry "ack" (e.g. a ...PACKET... code) becomes generic, so the
+    requester still hears the refusal instead of the backstop eating it."""
+    s = str(err)
+    return "companion error" if notice_name(s) == NAME_WITHHELD else s
 
 
 def ack_code_hex(value: Any) -> str:

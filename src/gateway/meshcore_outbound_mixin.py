@@ -26,7 +26,7 @@ from utils.boundary_timing import timed_boundary
 from utils.tx_guard import TransmitBlocked
 
 from .canonical_message import CanonicalMessage, Protocol
-from .meshcore_dm_reply import companion_error
+from .meshcore_dm_reply import companion_error, notice_name
 from .meshcore_simulator import MeshCoreSimulator
 from .message_queue_models import SendRefused
 
@@ -280,6 +280,9 @@ class MeshCoreOutboundMixin:
                         if reply_ctx is not None:
                             self._register_dm_ack_watch(
                                 send_evt, destination, reply_ctx)
+                        else:
+                            # still takes a slot in the radio's ack table
+                            self._note_unwatched_dm_send()
                         _rec("sent", msg_id, note=f"dm {destination}")
                         return True
                 # Contact resolution failed (advert aged out, peer never
@@ -304,7 +307,8 @@ class MeshCoreOutboundMixin:
                     # originating mesh the address didn't resolve.
                     self._emit_dm_notice(
                         f"✗ no MeshCore contact matching "
-                        f"'{destination}' — reply not delivered", reply_ctx)
+                        f"'{notice_name(destination)}' — reply not delivered",
+                        reply_ctx)
                 _rec("dropped", msg_id, "destination_unreachable",
                            f"no contact {destination}")
                 return False

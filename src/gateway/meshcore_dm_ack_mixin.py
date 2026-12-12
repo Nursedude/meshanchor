@@ -13,14 +13,21 @@ Expects on the host class:
 """
 
 import logging
+import unicodedata
 from queue import Full
 from typing import Any, Dict, Optional
 
 from ._meshcore_ingress import warn_ingress_full
 from .canonical_message import CanonicalMessage, Protocol
-from .meshcore_dm_reply import ack_code_hex
+from .meshcore_dm_reply import ack_code_hex, notice_name, notice_reason
 
 logger = logging.getLogger(__name__)
+
+# Ceiling on one DM's ack window (Fable r4): an absurd suggested_timeout
+# (1e308 ms) would make a watch that can never close. 5 min is far past any
+# LoRa round trip the radio's own estimate produces; a later ACK still
+# lands as "late" from the ring.
+MAX_DM_ACK_WINDOW_S = 300.0
 
 
 class MeshCoreDmAckMixin:
@@ -46,23 +53,127 @@ class MeshCoreDmAckMixin:
                 logger.debug(
                     f"DM to {destination!r} sent but expected_ack absent — "
                     f"delivery will be unconfirmed")
+                # the radio still sent it: it still took an ack slot
+                self._note_unwatched_dm_send()
                 return
             timeout_ms = 5000
             if isinstance(payload, dict):
                 try:
                     timeout_ms = int(payload.get('suggested_timeout') or 5000)
-                except (TypeError, ValueError):
-                    pass
-            # 3x the radio's suggestion: path retries and store-and-forward
-            # legitimately arrive late, and a late ACK matching a live watch
-            # is still a true delivery.
-            self._dm_acks.register(code, reply_ctx,
-                                   timeout_s=(timeout_ms / 1000.0) * 3)
+                except (TypeError, ValueError, OverflowError):
+                    pass     # inf/nan/junk: fall back, still watched
+            # 3x the radio's suggestion — BELIEVED, not measured (12-11: no
+            # directed DM in 26 days of meshanchor-server's journal). Nothing
+            # retries: this bridge sends once and the companion firmware's
+            # onSendTimeout is empty. suggested_timeout is a COMPUTED airtime
+            # estimate, so the margin covers estimate error on multi-hop
+            # paths. A too-long window only delays a "no receipt" notice; a
+            # too-short one would write off a delivered DM. The late ring
+            # (PendingDmAcks.match → "late") is the instrument that sizes it.
+            try:
+                window_s = min((timeout_ms / 1000.0) * 3, MAX_DM_ACK_WINDOW_S)
+            except OverflowError:                   # an int past float range
+                window_s = MAX_DM_ACK_WINDOW_S
+            overwritten = self._dm_acks.register(code, reply_ctx,
+                                                 timeout_s=window_s)
             with self._stats_lock:
                 self.stats.setdefault('meshcore_dm_ack_watch', 0)
                 self.stats['meshcore_dm_ack_watch'] += 1
+            self._report_dm_outcomes(overwritten)
         except Exception as e:
-            logger.debug(f"DM ack-watch registration failed: {e}")
+            # register() validates before mutating, so nothing it held is
+            # lost — but THIS send is unwatched: witness it and still count
+            # its radio slot (Fable r2)
+            self._dm_witness_error('meshcore_dm_ack_watch_error',
+                                   f"DM ack-watch registration failed: {e}")
+            self._note_unwatched_dm_send()
+
+    def _note_unwatched_dm_send(self) -> None:
+        """A DM without reply_ctx went out — it still takes one of the
+        companion's ack slots (review r1 I1). Never raises."""
+        try:
+            outs = self._dm_acks.note_send()
+        except Exception as e:
+            self._dm_witness_error('meshcore_dm_ack_count_error',
+                                   f"DM send count failed: {e}")
+            return
+        self._report_dm_outcomes(outs)
+
+    def _sweep_dm_acks(self) -> None:
+        """Close every watch whose window has passed (run-loop tick).
+
+        Never raises: a sweep error must not take the radio loop down."""
+        try:
+            outs = self._dm_acks.expire()
+        except Exception as e:
+            self._dm_witness_error('meshcore_dm_ack_sweep_error',
+                                   f"DM ack sweep failed: {e}")
+            return
+        self._report_dm_outcomes(outs)
+
+    def _report_dm_outcomes(self, outs: Any) -> None:
+        """Report each outcome on its own: one that raises must not drop
+        the rest — they were already removed from the registry (Fable r2)."""
+        for o in outs:
+            try:
+                self._report_dm_outcome(o)
+            except Exception as e:
+                self._dm_witness_error(
+                    'meshcore_dm_outcome_report_error',
+                    f"DM outcome {getattr(o, 'kind', '?')} for code="
+                    f"{str(getattr(o, 'code', ''))[:8]} not reported: {e}")
+
+    def _dm_witness_error(self, stat: str, msg: str) -> None:
+        """A swallow with a witness: a counter a probe can read + WARNING
+        (honest_failure_modes #9)."""
+        with self._stats_lock:
+            self.stats.setdefault(stat, 0)
+            self.stats[stat] += 1
+        logger.warning(msg)
+
+    # stat + notice per outcome kind. Notice wording NEVER contains "ack"
+    # (auto-responder bounce, see _emit_dm_notice) and never "failed": a
+    # missing receipt is UNKNOWN, not loss.
+    _DM_OUTCOME_STAT = {
+        "delivered": "meshcore_dm_ack_confirmed",
+        "late": "meshcore_dm_ack_late",
+        "no_ack_seen": "meshcore_dm_ack_expired",
+        "overwritten": "meshcore_dm_ack_overwritten",
+    }
+
+    def _report_dm_outcome(self, o: Any) -> None:
+        stat = self._DM_OUTCOME_STAT[o.kind]
+        with self._stats_lock:
+            self.stats.setdefault(stat, 0)
+            self.stats[stat] += 1
+        # witness line: ids + timings only — reply_ctx carries no text
+        logger.info(
+            f"MeshCore DM outcome {o.kind}: code={o.code[:8]} "
+            f"contact={str(o.ctx.get('contact', '?'))[:8]} "
+            f"elapsed={o.elapsed_s:.1f}s window={o.window_s:.0f}s")
+        # names that contain "ack" are withheld from the mesh (operator 12-11)
+        contact = notice_name(o.ctx.get('contact', '?'))
+        origin = notice_name(o.ctx.get('origin', '?'))
+        if o.kind == "delivered":
+            text = f"✓ {contact} received the reply from {origin}"
+        elif o.kind == "late":
+            text = (f"✓ {contact} received the reply from {origin} "
+                    f"(late, after {o.elapsed_s:.0f}s)")
+        elif o.kind == "no_ack_seen":
+            text = (f"✗ {contact}: no receipt from their radio within "
+                    f"{o.window_s:.0f}s for the reply from {origin} — "
+                    f"it may still have arrived")
+        elif getattr(o, "reason", "") == "same_code":
+            text = (f"? {contact}: the reply from {origin} cannot be "
+                    f"confirmed — a second DM went out with the same code")
+        elif getattr(o, "reason", "") == "table":
+            text = (f"? {contact}: the reply from {origin} cannot be "
+                    f"confirmed — too many DMs in flight on this radio")
+        else:
+            # a cause we did not measure is never named (Fable r5)
+            text = (f"? {contact}: the reply from {origin} cannot be "
+                    f"confirmed")
+        self._emit_dm_notice(text, o.ctx)
 
     def _notice_dm_refused(self, destination: str, err: str,
                            reply_ctx: Optional[Dict[str, Any]]) -> None:
@@ -73,28 +184,52 @@ class MeshCoreDmAckMixin:
             return
         try:
             self._emit_dm_notice(
-                f"✗ MeshCore companion refused the DM to '{destination}' "
-                f"({err}) — reply not delivered", reply_ctx)
+                f"✗ MeshCore companion refused the DM to "
+                f"'{notice_name(destination)}' (companion said: "
+                f"{notice_reason(err)}) — reply not delivered",
+                reply_ctx)
         except Exception as e:
-            logger.debug(f"DM refusal notice failed: {e}")
+            self._dm_witness_error("meshcore_dm_notice_error",
+                                   f"DM refusal notice failed: {e}")
 
     def _correlate_dm_ack(self, payload: Any) -> None:
         """Match an ACK event against watched DMs; emit the ✓ notice on a hit.
 
-        Unmatched ACKs (other traffic, or a watch that aged out) fall
-        through silently — absence of a watch is not an error.
+        A watch whose window closed is still matched from the late ring
+        ("late"). Unmatched ACKs (other traffic, or a watch older than the
+        late ring) are counted in meshcore_acks and otherwise ignored —
+        absence of a watch is not an error.
         """
         code = ""
         if isinstance(payload, dict):
             code = ack_code_hex(payload.get('code'))
-        ctx = self._dm_acks.pop(code) if code else None
-        if ctx is not None:
+        try:
+            outcome = self._dm_acks.match(code) if code else None
+        except Exception as e:
+            # the ACK entry is a swallow site too (Fable r4): never leave it
+            # to _on_ack's generic DEBUG guard
+            self._dm_witness_error('meshcore_dm_ack_match_error',
+                                   f"DM ack match failed: {e}")
+            return
+        if outcome is not None:
+            self._report_dm_outcomes([outcome])   # the ONE guarded reporter
+
+    def _abandon_dm_acks_at_stop(self) -> None:
+        """The run loop is exiting: watches still pending can get no outcome
+        on the mesh (the bridge is going down). Witness them — count +
+        WARNING — so a stop is never a silent age-out (Fable r4)."""
+        try:
+            n = self._dm_acks.abandon()
+        except Exception as e:
+            self._dm_witness_error('meshcore_dm_ack_stop_error',
+                                   f"DM ack stop count failed: {e}")
+            return
+        if n:
             with self._stats_lock:
-                self.stats.setdefault('meshcore_dm_ack_confirmed', 0)
-                self.stats['meshcore_dm_ack_confirmed'] += 1
-            self._emit_dm_notice(
-                f"✓ {ctx.get('contact', '?')} received the reply "
-                f"from {ctx.get('origin', '?')}", ctx)
+                self.stats.setdefault('meshcore_dm_ack_abandoned_at_stop', 0)
+                self.stats['meshcore_dm_ack_abandoned_at_stop'] += n
+            logger.warning(f"{n} MeshCore DM watch(es) abandoned at stop — "
+                           f"their outcome is UNKNOWN")
 
     def _emit_dm_notice(self, text: str, reply_ctx: Dict[str, Any]) -> None:
         """Feed a directed-DM outcome back to the originating mesh.
@@ -111,6 +246,16 @@ class MeshCoreDmAckMixin:
         observed 2026-08-29 as a notice→bot-ack→notice bounce ('[MC:ack] ✗…'
         answered by '@moc3 ✋Ack to you!' 5s later, producing a second ✗).
         """
+        if "ack" in unicodedata.normalize("NFKC", text).casefold():
+            # backstop for any call site that skipped notice_name(): refuse
+            # LOUDLY rather than feed the auto-responder (operator 12-11)
+            with self._stats_lock:
+                self.stats.setdefault('meshcore_dm_notice_withheld_ack', 0)
+                self.stats['meshcore_dm_notice_withheld_ack'] += 1
+            logger.warning(
+                "DM notice withheld: its text contains 'ack' "
+                "(a name or reason skipped notice_name/notice_reason)")
+            return
         try:
             notice = CanonicalMessage(
                 content=text,
@@ -125,7 +270,9 @@ class MeshCoreDmAckMixin:
                 try:
                     self._message_callback(notice)
                 except Exception as e:
-                    logger.debug(f"DM notice callback error: {e}")
+                    self._dm_witness_error(
+                        "meshcore_dm_notice_callback_error",
+                        f"DM notice callback error: {e}")
         except Full:
             with self._stats_lock:
                 self.stats.setdefault('meshcore_dm_notice_dropped_full', 0)
@@ -133,4 +280,5 @@ class MeshCoreDmAckMixin:
             # a notice, not an operator's message: own counter, shared voice
             warn_ingress_full(self, "DM notice dropped")
         except Exception as e:
-            logger.debug(f"DM notice emit failed: {e}")
+            self._dm_witness_error("meshcore_dm_notice_error",
+                                   f"DM notice emit failed: {e}")
