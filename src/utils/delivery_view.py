@@ -321,6 +321,7 @@ _DM_WORDS = {
     "cannot_confirm": ("?", "cannot confirm"),
     "refused": ("✗", "companion refused the send (device error) — not delivered"),
     "no_contact": ("✗", "no contact matched — not sent"),
+    "ambiguous": ("✗", "matched more than one contact — not sent"),
     "unwatchable": ("?", "sent, no receipt code — cannot confirm"),
     "not_sent": ("✗", "not sent — never handed to the radio"),
     "send_error": ("?", "send error — unknown whether it aired"),
@@ -390,14 +391,27 @@ def dm_reply_leg(now: float, organ: str, fetcher=None) -> Leg:
         parts.append(f"other {other}")       # a status this screen predates
     leg.lines.append(f"{len(rows)} recorded: " + " · ".join(parts))
     for r in rows[:DM_ROWS_SHOWN]:
-        st = printable(r.get("status", "unknown"), 20)
-        mark, words = _DM_WORDS.get(st, ("?", f"status {st!r} not understood"))
+        if "status" not in r:
+            # a row with NO status is not "no outcome recorded" (1b r7 nit 4)
+            st, mark, words = "", "?", "no status — not understood"
+        else:
+            st = printable(r.get("status"), 20)
+            mark, words = _DM_WORDS.get(
+                st, ("?", f"status {st!r} not understood"))
         el = _num(r.get("elapsed_s"))
         took = f" {el:.1f}s" if el is not None and st in ("delivered", "late") else ""
         reason = r.get("reason") if st in _DM_SHOW_REASON else ""
+        # 1c Q7: whom the query resolved to, when the row recorded it
+        # None = not recorded (old row / never resolved): the query alone
+        rname, rpk = r.get("resolved_name"), r.get("resolved_pk")
+        reached = ""
+        if isinstance(rname, str) or isinstance(rpk, str):
+            nm = printable(rname, 20) if isinstance(rname, str) else ""
+            pk = printable(rpk, 8) if isinstance(rpk, str) and rpk else "?"
+            reached = f' → "{nm}" ({pk})' if nm else f" → ({pk})"
         leg.lines.append(
             f"{_when(_num(r.get('ts_accepted')))} {mark} "
-            f"{printable(r.get('contact') or '?', 20)} ← "
+            f"{printable(r.get('contact') or '?', 20)}{reached} ← "
             f"{printable(r.get('origin') or '?', 20)}: {words}{took}"
             + (f" ({printable(reason, min(60, REASON_MAX))})" if reason else ""))
     if len(rows) > DM_ROWS_SHOWN:

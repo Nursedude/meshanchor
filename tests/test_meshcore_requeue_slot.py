@@ -168,7 +168,7 @@ def _drain(h):
     from utils import tx_guard
     commands = SimpleNamespace(
         get_contacts=AsyncMock(return_value=[
-            {"public_key": b"\xab\xcd", "adv_name": "p3"}]),
+            {"public_key": b"\xab\xcd\xef\x01", "adv_name": "p3"}]),
         send_msg=AsyncMock(return_value=None),
         send_chan_msg=AsyncMock(return_value=None))
     h._meshcore = SimpleNamespace(commands=commands)
@@ -253,7 +253,7 @@ def test_a_queued_dm_row_needs_no_slot():
     # Control: a DM goes to its contact; the slot is irrelevant.
     h = _mc_handler()
     h.queue_send({"message": "x", "_queue_msg_id": "q-6",
-                  "destination": "abcd"})
+                  "destination": "abcdef"})
 
     cmds = _drain(h)
 
@@ -328,7 +328,7 @@ def test_no_non_slot_value_passes_enqueue(tmp_path, slot):
     {"message": "x", "channel": 1},
     {"message": "x", "channel": 0},       # Public, chosen explicitly
     {"message": "x", "channel": 255},     # the wire byte's last value
-    {"message": "x", "destination": "abcd"},
+    {"message": "x", "destination": "abcdef"},
 ], ids=["private-slot", "explicit-public", "wire-max", "dm"])
 def test_a_valid_meshcore_row_still_enqueues(tmp_path, payload):
     q = _validated_queue(tmp_path)

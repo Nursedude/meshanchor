@@ -275,7 +275,7 @@ class _Err:
 
 def _mc_drain(h, send_evt=None, chan_evt=None):
     from utils import tx_guard
-    contact = {"public_key": b"\xab\xcd", "adv_name": "p3"}
+    contact = {"public_key": b"\xab\xcd\xef\x01", "adv_name": "p3"}
     h._meshcore = SimpleNamespace(commands=SimpleNamespace(
         get_contacts=AsyncMock(return_value=[contact]),
         send_msg=AsyncMock(return_value=send_evt),
@@ -287,7 +287,7 @@ def _mc_drain(h, send_evt=None, chan_evt=None):
 
 def test_a_meshcore_dm_is_sent_on_its_leg():
     h = _mc_handler()
-    assert h.send_text("hello", destination="abcd", source="rns")
+    assert h.send_text("hello", destination="abcdef", source="rns")
 
     _mc_drain(h)
 
@@ -305,7 +305,7 @@ def test_a_meshcore_channel_broadcast_is_sent_on_its_leg():
 
 def test_a_companion_refusal_fails_on_its_leg():
     h = _mc_handler()
-    h.send_text("hello", destination="abcd", source="rns")
+    h.send_text("hello", destination="abcdef", source="rns")
 
     _mc_drain(h, send_evt=_Err())
 
@@ -323,7 +323,7 @@ def test_a_contact_not_found_drop_is_on_its_leg():
 
 def test_a_queued_meshcore_row_is_not_counted_sent_twice():
     h = _mc_handler()
-    h.queue_send({"message": "hello", "destination": "abcd", "channel": 1,
+    h.queue_send({"message": "hello", "destination": "abcdef", "channel": 1,
                   "_queue_msg_id": "q-mc-1", LEG_SOURCE_KEY: "rns"})
 
     _mc_drain(h)
@@ -333,7 +333,7 @@ def test_a_queued_meshcore_row_is_not_counted_sent_twice():
 
 def test_a_queued_meshcore_refusal_fails_on_the_rows_id_and_leg():
     h = _mc_handler()
-    h.queue_send({"message": "x", "destination": "abcd", "id": "abc",
+    h.queue_send({"message": "x", "destination": "abcdef", "id": "abc",
                   "_queue_msg_id": "q-row", LEG_SOURCE_KEY: "rns"})
 
     _mc_drain(h, send_evt=_Err())
@@ -350,7 +350,7 @@ def test_a_meshcore_queue_row_ends_with_exactly_one_sent_on_its_own_id(
     h = _mc_handler()
     q = PersistentMessageQueue(db_path=str(tmp_path / "q.db"))
     q.register_sender("meshcore", h.queue_send)
-    row = q.enqueue({"message": "hello", "destination": "abcd"}, "meshcore",
+    row = q.enqueue({"message": "hello", "destination": "abcdef"}, "meshcore",
                     source="rns")
     q.process_once()
     _mc_drain(h)
@@ -387,7 +387,7 @@ def _supervisor():
 def test_a_supervisor_direct_send_is_counted_sent_on_its_leg():
     h = _supervisor()
 
-    assert h.send_text("hello", destination="abcd", source="rns") is True
+    assert h.send_text("hello", destination="abcdef", source="rns") is True
 
     assert _legs()["rns>meshcore"]["15m"]["sent"] == 1
 
@@ -395,7 +395,7 @@ def test_a_supervisor_direct_send_is_counted_sent_on_its_leg():
 def test_a_supervisor_queue_send_leaves_the_sent_to_the_queue():
     h = _supervisor()
 
-    assert h.queue_send({"content": "hello", "destination": "abcd",
+    assert h.queue_send({"content": "hello", "destination": "abcdef",
                          "_queue_msg_id": "q-s", LEG_SOURCE_KEY: "rns"})
 
     assert _legs() == {}
@@ -408,7 +408,7 @@ def test_a_supervisor_refusal_is_not_counted_sent():
     h._client.send_message_contact.side_effect = SupervisorRemoteError(
         "companion refused: ERR_TIMEOUT")
 
-    assert h.send_text("hello", destination="abcd", source="rns") is False
+    assert h.send_text("hello", destination="abcdef", source="rns") is False
 
     assert _legs() == {}
 

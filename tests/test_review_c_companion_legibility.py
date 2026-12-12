@@ -74,7 +74,7 @@ def test_device_err_frame_keeps_its_code_string():
 
 
 def test_companion_refused_dm_with_reply_ctx_emits_a_negative_notice(handler):
-    contact = {"public_key": b"\xab\xcd", "adv_name": "p3"}
+    contact = {"public_key": b"\xab\xcd\xef\x01", "adv_name": "p3"}
     cmds = MagicMock()
     cmds.get_contacts = AsyncMock(return_value=SimpleNamespace(payload=[contact]))
     # a device ERR frame = a true refusal. (A "timeout"/"no_event_received"
@@ -86,12 +86,15 @@ def test_companion_refused_dm_with_reply_ctx_emits_a_negative_notice(handler):
     handler._meshcore = MagicMock(commands=cmds)
     handler._emit_dm_notice = MagicMock()
     ctx = {"origin": "rns", "reply_to": "deadbeef"}
-    assert _run(handler._send_message("hi", destination="abcd", reply_ctx=ctx)) is False
+    assert _run(handler._send_message("hi", destination="abcdef", reply_ctx=ctx)) is False
     handler._emit_dm_notice.assert_called_once()
     text, got_ctx = handler._emit_dm_notice.call_args[0]
     # 1b: the notice carries the context the row was opened under (the
-    # caller's keys, plus the row id the store gave it at acceptance)
-    assert {k: v for k, v in got_ctx.items() if k != "_dm_row"} == ctx
+    # caller's keys, plus internal "_dm_" keys: the row id from acceptance
+    # and, 1c, whom the address resolved to — never sent on the mesh)
+    assert {k: v for k, v in got_ctx.items()
+            if not k.startswith("_dm_")} == ctx
+    assert got_ctx["_dm_resolved"] == ("p3", "abcdef01")
     assert "ERR_CODE_TABLE_FULL" in text and "not delivered" in text
     (ev,) = [e for e in dc.get_singleton().recent() if e.protocol == "meshcore"]
     assert ev.state is dc.DeliveryState.DROPPED

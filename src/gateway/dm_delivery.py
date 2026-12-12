@@ -45,8 +45,13 @@ REASONED). A DB deleted under a running writer reads "no writer" until the
 gateway restarts. Connections close at GC, not explicitly (the
 delivery_counters pattern; they hold no lock).
 
-Pre-existing (1a), recorded for the next slice: the row records the QUERY,
-not the resolved contact (`_find_contact` substring match); tx_guard
+1c (operator grilling 12-12): the row keeps the QUERY and records whom it
+resolved to (``resolved_name`` + ``resolved_pk``, 8 hex) — ``""`` when it
+None means NOT RECORDED — a pre-1c row, a row not yet resolved, or one that
+resolved to nobody (its outcome, ``no_contact``/``ambiguous``, says why).
+Never ``""`` for "nobody" (review r1 #1: it overlapped a real, nameless
+resolution). A resolved contact with an unusable key stores pk ``""``. The
+reader never upgrades; the writer ALTERs in place, old rows reading NULL. Pre-existing (1a): tx_guard
 refusal / not-connected at the worker / send_msg raising send no mesh
 notice; `_companion_refused` logs the companion's raw error text to the
 journal.
@@ -105,6 +110,8 @@ OUTCOMES = frozenset({
     "cannot_confirm",  # ack slot overwritten / same code twice
     "refused",         # the companion's device ERR frame for the send
     "no_contact",      # the address resolved to no MeshCore contact
+    "ambiguous",       # the address matched more than one contact — not
+                       # sent, never a guess (1c Q3)
     "unwatchable",     # aired, but no ack code to correlate
     "not_sent",        # provably not handed to the radio: not connected,
                        # queue full, tx_guard refusal, contact lookup error
@@ -127,7 +134,9 @@ _SCHEMA = (
     " outcome TEXT,"
     " reason TEXT NOT NULL DEFAULT '',"
     " elapsed_s REAL,"
-    " ts_outcome REAL"
+    " ts_outcome REAL,"
+    " resolved_name TEXT,"
+    " resolved_pk TEXT"
     ")",
     "CREATE TABLE IF NOT EXISTS dm_meta ("
     " key TEXT PRIMARY KEY, value REAL NOT NULL)",
@@ -146,11 +155,43 @@ def printable(value: Any, limit: int) -> str:
     return s[:limit]
 
 
+#: columns added after 1b — a store created before them is ALTERed in place
+_ADDED_COLUMNS = (
+    ("resolved_name", "TEXT"),      # NULL on old rows = not recorded
+    ("resolved_pk", "TEXT"),
+)
+
+_PK8 = re.compile(r"[0-9a-f]{1,8}")
+
+
+def _columns(conn: sqlite3.Connection) -> set:
+    return {r[1] for r in conn.execute("PRAGMA table_info(dm_outcomes)")}
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
-    """Create the tables on ``conn`` (caller commits). Idempotent. WRITER
-    side only — the reader never calls this."""
+    """Create the tables on ``conn`` (caller commits). Idempotent; upgrades
+    a pre-1c table in place. WRITER side only — the reader never calls
+    this."""
     for stmt in _SCHEMA:
         conn.execute(stmt)
+    have = _columns(conn)
+    for name, decl in _ADDED_COLUMNS:
+        if name not in have:
+            conn.execute(f"ALTER TABLE dm_outcomes ADD COLUMN {name} {decl}")
+
+
+def _resolution(name: Any, pk: Any) -> tuple:
+    """(name, pk) as stored: (None, None) when nothing was resolved."""
+    if name is None and pk is None:
+        return (None, None)
+    return (printable("" if name is None else name, NAME_MAX), _pk8(pk))
+
+
+def _pk8(value: Any) -> str:
+    """A resolved key prefix is stored only as 1–8 lowercase hex; anything
+    else is "" (resolved, key unusable)."""
+    s = "" if value is None else str(value)
+    return s if _PK8.fullmatch(s) else ""
 
 
 def default_db_path() -> Path:
@@ -192,6 +233,13 @@ class DmDeliveryStore:
         ``queued`` until it airs or closes)."""
         return self._insert(contact, origin, None, None, None, "", ts)
 
+    def resolved(self, row_id: int, name: str, pk8: str) -> None:
+        """The reply's query resolved to this contact (1c Q7). A row that is
+        not there raises LookupError."""
+        self._update(row_id, "resolved_name=?, resolved_pk=?",
+                     _resolution("" if name is None else name,
+                                 "" if pk8 is None else pk8))
+
     def aired(self, row_id: int, *, window_s: float,
               ts: Optional[float] = None) -> None:
         """The radio took the send; its ack window starts now."""
@@ -199,10 +247,14 @@ class DmDeliveryStore:
         self._update(row_id, "ts_aired=?, window_s=?", (ts, float(window_s)))
 
     def open(self, contact: str, origin: str, *, window_s: float,
-             ts: Optional[float] = None) -> int:
+             ts: Optional[float] = None,
+             resolved_name: Optional[str] = None,
+             resolved_pk: Optional[str] = None) -> int:
         """accept + aired in one row (fallback: no row from accept)."""
         ts = time.time() if ts is None else ts
-        return self._insert(contact, origin, ts, float(window_s), None, "", ts)
+        return self._insert(contact, origin, ts, float(window_s), None, "", ts,
+                            resolved_name=resolved_name,
+                            resolved_pk=resolved_pk)
 
     def close(self, row_id: int, outcome: str, *,
               elapsed_s: Optional[float] = None, reason: str = "",
@@ -217,26 +269,33 @@ class DmDeliveryStore:
 
     def record(self, contact: str, origin: str, outcome: str, *,
                reason: str = "", ts: Optional[float] = None,
-               elapsed_s: Optional[float] = None) -> int:
+               elapsed_s: Optional[float] = None,
+               resolved_name: Optional[str] = None,
+               resolved_pk: Optional[str] = None) -> int:
         """A reply with no accepted row whose outcome is already known
         (fallback): one row, closed at birth."""
         self._check(outcome)
         return self._insert(contact, origin, None, None, outcome, reason, ts,
-                            elapsed_s=elapsed_s)
+                            elapsed_s=elapsed_s, resolved_name=resolved_name,
+                            resolved_pk=resolved_pk)
 
     def _insert(self, contact: str, origin: str, ts_aired: Optional[float],
                 window_s: Optional[float], outcome: Optional[str],
                 reason: str, ts: Optional[float],
-                elapsed_s: Optional[float] = None) -> int:
+                elapsed_s: Optional[float] = None,
+                resolved_name: Optional[str] = None,
+                resolved_pk: Optional[str] = None) -> int:
         ts = time.time() if ts is None else ts
         with self._lock, self._write_conn() as conn:
             cur = conn.execute(
                 "INSERT INTO dm_outcomes(ts_accepted, ts_aired, contact, "
-                "origin, window_s, outcome, reason, ts_outcome, elapsed_s) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "origin, window_s, outcome, reason, ts_outcome, elapsed_s, "
+                "resolved_name, resolved_pk) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (ts, ts_aired, printable(contact, NAME_MAX),
                  printable(origin, NAME_MAX), window_s, outcome,
-                 reason_word(reason), ts if outcome else None, elapsed_s))
+                 reason_word(reason), ts if outcome else None, elapsed_s,
+                 *_resolution(resolved_name, resolved_pk)))
             rid = int(cur.lastrowid)
             conn.execute("DELETE FROM dm_outcomes WHERE id <= ?",
                          (rid - self._ring_cap,))
@@ -281,13 +340,19 @@ class DmDeliveryStore:
         """Newest first, each with a derived ``status``."""
         now = time.time() if now is None else now
         with self._read_conn() as conn:
+            # a pre-1c table (the writer not yet restarted) reads None:
+            # "not recorded", never "" ("resolved to nobody")
+            resolved = ("resolved_name, resolved_pk"
+                        if {"resolved_name", "resolved_pk"} <= _columns(conn)
+                        else "NULL, NULL")
             rows = conn.execute(
                 "SELECT id, ts_accepted, ts_aired, contact, origin, window_s,"
-                " outcome, reason, elapsed_s, ts_outcome FROM dm_outcomes "
-                "ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+                f" outcome, reason, elapsed_s, ts_outcome, {resolved} "
+                "FROM dm_outcomes ORDER BY id DESC LIMIT ?",
+                (int(limit),)).fetchall()
         out = []
         for (rid, ts_acc, ts_aired, contact, origin, window_s, outcome,
-             reason, elapsed_s, ts_outcome) in rows:
+             reason, elapsed_s, ts_outcome, r_name, r_pk) in rows:
             out.append({
                 "id": rid, "ts_accepted": ts_acc, "ts_aired": ts_aired,
                 "contact": contact, "origin": origin, "window_s": window_s,
@@ -295,6 +360,7 @@ class DmDeliveryStore:
                                                  window_s, now),
                 "reason": reason, "elapsed_s": elapsed_s,
                 "ts_outcome": ts_outcome,
+                "resolved_name": r_name, "resolved_pk": r_pk,
             })
         return out
 

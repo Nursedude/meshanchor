@@ -36,6 +36,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
+from .meshcore_contact_match import HEX_MIN, capture_matches, is_short_hex
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,6 +57,7 @@ class MeshCoreContactCaptureMixin:
                 "MeshCore contact capture inert — "
                 "meshcore.repliable_contacts is empty")
             return
+        self._warn_unusable_capture_entries()
         try:
             sub = self._meshcore.subscribe(
                 event_type_cls.NEW_CONTACT, self._on_new_contact)
@@ -81,17 +84,36 @@ class MeshCoreContactCaptureMixin:
                        entries: List[str]) -> Optional[str]:
         """The allowlist entry this pending contact satisfies, or None.
 
-        Same semantics as ``_find_contact`` (exact adv_name, or substring
-        of the pubkey hex) so an address that can be captured is exactly an
-        address the DM leg can later resolve.
+        STRICT mode of the one resolver (BIC-2 MA 1c Q6): exact normalised
+        adv_name, or a pubkey PREFIX of >= 6 hex — never a name prefix, since
+        an entry is config-authored and a capture STORES a contact on the
+        radio. Every capturable entry still resolves on the DM leg.
         """
-        name = str(contact.get('adv_name', '') or '')
-        pk = contact.get('public_key', '')
-        pk_hex = pk.hex() if isinstance(pk, bytes) else str(pk or '')
         for entry in entries:
-            if entry == name or (pk_hex and entry in pk_hex):
+            if capture_matches(contact, entry):
                 return entry
         return None
+
+    def _warn_unusable_capture_entries(self) -> None:
+        """An all-hex entry under HEX_MIN captured by SUBSTRING before 1c;
+        now it can only equal a name. Said LOUDLY, once per wiring, with a
+        counter (1c review r1 #2 — a validator never absorbs what the
+        author meant, hfm #3). Never raises."""
+        try:
+            short = [e for e in self._capture_allowlist() if is_short_hex(e)]
+        except Exception as e:
+            logger.warning(f"repliable_contacts check failed: {type(e).__name__}")
+            return
+        if not short:
+            return
+        with self._stats_lock:
+            self.stats.setdefault('meshcore_capture_entry_short_hex', 0)
+            self.stats['meshcore_capture_entry_short_hex'] += len(short)
+        logger.warning(
+            f"meshcore.repliable_contacts: {short!r} look like key prefixes "
+            f"but a key prefix needs at least {HEX_MIN} hex characters — "
+            f"each now matches ONLY a contact with exactly that name; "
+            f"lengthen it from the contact's public key")
 
     async def _on_new_contact(self, event: Any) -> None:
         payload = getattr(event, 'payload', None)

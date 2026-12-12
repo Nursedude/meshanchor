@@ -216,3 +216,46 @@ class TestR5Leg:
         # r5 nit 7
         doc = {"error": "dm_delivery_unavailable", "reason": "a\x1b[2Jb"}
         assert "\x1b" not in dv.render(_view(tmp_path, doc))
+
+
+# ── BIC-2 MA 1c
+
+
+class TestR1cView:
+    def test_ambiguous_has_its_own_words(self, tmp_path):
+        lines = "\n".join(_leg(_view(tmp_path, _doc(
+            _row("ambiguous", contact="base")))).lines)
+        assert "matched more than one contact — not sent" in lines
+
+    def test_a_resolved_row_shows_whom_it_reached(self, tmp_path):
+        lines = "\n".join(_leg(_view(tmp_path, _doc(_row(
+            "delivered", contact="base", resolved_name="Base Uno",
+            resolved_pk="aabbccdd", elapsed_s=0.5)))).lines)
+        assert 'base → "Base Uno" (aabbccdd) ← moc3' in lines
+
+    def test_an_unresolved_or_old_row_shows_the_query_alone(self, tmp_path):
+        lines = _leg(_view(tmp_path, _doc(
+            # the store's shape for "resolved to nobody" is None (review r1 #1)
+            _row("no_contact", contact="nobody", resolved_name=None,
+                 resolved_pk=None),
+            _row("delivered", contact="p4", resolved_name=None,
+                 resolved_pk=None)))).lines
+        joined = "\n".join(lines)
+        assert "nobody ← moc3" in joined and "p4 ← moc3" in joined
+        assert "→" not in joined
+
+    def test_r7_nit_a_row_with_no_status_is_not_understood(self, tmp_path):
+        r = _row("delivered")
+        del r["status"]
+        doc = _doc(_row("delivered"))
+        doc["rows"] = [r]
+        lines = "\n".join(_leg(_view(tmp_path, doc)).lines)
+        assert "no status — not understood" in lines
+        assert "UNKNOWN — no outcome recorded" not in lines
+
+
+    def test_a_nameless_resolution_shows_the_id(self, tmp_path):
+        lines = "\n".join(_leg(_view(tmp_path, _doc(_row(
+            "delivered", contact="7eb0fa", resolved_name="",
+            resolved_pk="7eb0fa28")))).lines)
+        assert "7eb0fa → (7eb0fa28) ← moc3" in lines

@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 
 from ._meshcore_ingress import warn_ingress_full
 from .canonical_message import CanonicalMessage, Protocol
+from .meshcore_contact_match import contact_fields, contact_label, ID_HEX
 from .meshcore_dm_reply import (MIN_DM_ACK_WINDOW_S, ack_code_hex,
                                 notice_name, notice_reason)
 
@@ -34,6 +35,10 @@ MAX_DM_ACK_WINDOW_S = 300.0
 # at acceptance (send_text); every later path reads it to CLOSE that row —
 # one constant for the writer and every reader, hfm #5.
 DM_ROW_KEY = "_dm_row"
+#: (name, pk8) of the contact the query resolved to (1c Q7/Q11). Internal
+#: like DM_ROW_KEY: every "_dm_" key stays out of the notice's metadata.
+DM_RESOLVED_KEY = "_dm_resolved"
+_INTERNAL_PREFIX = "_dm_"
 
 # PendingDmAcks outcome kind → the store's outcome word. A kind missing
 # here is caught + witnessed by _store_dm_outcome (the notice still goes
@@ -47,11 +52,35 @@ _DM_STORE_OUTCOME = {
 
 
 def _ctx_names(reply_ctx: Any) -> tuple:
-    """(contact, origin) for the store; a malformed ctx reads "?"."""
+    """(contact, origin) for the store; a malformed ctx — or a value whose
+    str() raises (1b r7 nit 1) — reads "?", which the row then SHOWS."""
     if not isinstance(reply_ctx, dict):
         return ("?", "?")
-    return (str(reply_ctx.get("contact", "?")),
-            str(reply_ctx.get("origin", "?")))
+
+    def _s(key: str) -> str:
+        try:
+            return str(reply_ctx.get(key, "?"))
+        except Exception:
+            return "?"
+    return (_s("contact"), _s("origin"))
+
+
+def _ctx_resolved(reply_ctx: Any) -> Dict[str, str]:
+    """Store kwargs for the resolution the ctx carries; {} when none."""
+    r = reply_ctx.get(DM_RESOLVED_KEY) if isinstance(reply_ctx, dict) else None
+    if isinstance(r, tuple) and len(r) == 2:
+        return {"resolved_name": str(r[0]), "resolved_pk": str(r[1])}
+    return {}
+
+
+def _ctx_who(reply_ctx: Any, query: Any, *, quoted: bool = False) -> str:
+    """Who a notice names (1c Q11): the RESOLVED contact as "Name" (8hex)
+    when the ctx carries one, else the query as before."""
+    r = _ctx_resolved(reply_ctx)
+    if r:
+        return contact_label(r["resolved_name"], r["resolved_pk"])
+    name = notice_name(query)
+    return f"'{name}'" if quoted else name
 
 
 def _dm_row_of(reply_ctx: Any) -> Optional[int]:
@@ -120,7 +149,8 @@ class MeshCoreDmAckMixin:
             elif isinstance(reply_ctx, dict):
                 # no row from acceptance (store was down then): open one now
                 row = self._dm_store_call("open", *_ctx_names(reply_ctx),
-                                          window_s=window_s)
+                                          window_s=window_s,
+                                          **_ctx_resolved(reply_ctx))
                 if row is not None:
                     watch_ctx = {**reply_ctx, DM_ROW_KEY: row}
             overwritten = self._dm_acks.register(code, watch_ctx,
@@ -152,6 +182,26 @@ class MeshCoreDmAckMixin:
         row = self._dm_store_call("accept", *_ctx_names(reply_ctx))
         return {**reply_ctx, DM_ROW_KEY: row} if row is not None else reply_ctx
 
+    def _note_dm_resolved(self, reply_ctx: Any, contact: Any) -> Any:
+        """The reply's query resolved to ``contact`` (1c Q7): record it on
+        the row and return the ctx carrying it, so every later notice names
+        whom the DM really went to. Never raises; a plain DM (ctx None)
+        is returned unchanged."""
+        if not isinstance(reply_ctx, dict):
+            return reply_ctx
+        try:
+            name, pk = contact_fields(contact)
+            resolved = (name, pk[:ID_HEX])
+        except Exception as e:
+            self._dm_witness_error('meshcore_dm_store_error',
+                                   f"DM resolution not recorded: "
+                                   f"{type(e).__name__}")
+            return reply_ctx
+        row = _dm_row_of(reply_ctx)
+        if row is not None:
+            self._dm_store_call("resolved", row, *resolved)
+        return {**reply_ctx, DM_RESOLVED_KEY: resolved}
+
     def _dm_store_call(self, method: str, *args: Any, **kw: Any) -> Any:
         """Call the reply store; never raises. A missing store and a failing
         store each leave their own counter (hfm #9). Returns None on
@@ -182,7 +232,7 @@ class MeshCoreDmAckMixin:
             self._dm_store_call("close", row, outcome, reason=reason)
         else:
             self._dm_store_call("record", *_ctx_names(reply_ctx), outcome,
-                                reason=reason)
+                                reason=reason, **_ctx_resolved(reply_ctx))
 
     def _store_dm_outcome(self, o: Any) -> None:
         """Close the watched reply's row with its outcome. Never raises:
@@ -202,7 +252,8 @@ class MeshCoreDmAckMixin:
             # into the watch's ctx, which the late ring shares, so a late
             # ACK overwrites THIS row instead of adding a second (r6 I1)
             rid = self._dm_store_call("record", *_ctx_names(o.ctx), outcome,
-                                      reason=reason, elapsed_s=elapsed)
+                                      reason=reason, elapsed_s=elapsed,
+                                      **_ctx_resolved(o.ctx))
             if isinstance(rid, int) and isinstance(o.ctx, dict):
                 o.ctx[DM_ROW_KEY] = rid
             return
@@ -274,7 +325,7 @@ class MeshCoreDmAckMixin:
             f"contact={str(o.ctx.get('contact', '?'))[:8]} "
             f"elapsed={o.elapsed_s:.1f}s window={o.window_s:.0f}s")
         # names that contain "ack" are withheld from the mesh (operator 12-11)
-        contact = notice_name(o.ctx.get('contact', '?'))
+        contact = _ctx_who(o.ctx, o.ctx.get('contact', '?'))
         origin = notice_name(o.ctx.get('origin', '?'))
         if o.kind == "delivered":
             text = f"✓ {contact} received the reply from {origin}"
@@ -317,14 +368,16 @@ class MeshCoreDmAckMixin:
                                      word or "companion error")
                 # the TOKEN, never the free-text err (r6 P1)
                 text = (f"✗ MeshCore companion refused the DM to "
-                        f"'{notice_name(destination)}' (companion said: "
+                        f"{_ctx_who(reply_ctx, destination, quoted=True)} "
+                        f"(companion said: "
                         f"{notice_reason(word or 'companion error')}) — "
                         f"reply not delivered")
             else:
                 self._store_dm_final(reply_ctx, "send_error",
                                      word or "companion error")
                 text = (f"? MeshCore companion did not confirm the DM to "
-                        f"'{notice_name(destination)}' — unknown whether "
+                        f"{_ctx_who(reply_ctx, destination, quoted=True)} "
+                        f"— unknown whether "
                         f"the reply went out")
             self._emit_dm_notice(text, reply_ctx)
         except Exception as e:
@@ -405,7 +458,7 @@ class MeshCoreDmAckMixin:
             )
             notice.metadata['dm_reply_notice'] = {
                 k: v for k, v in dict(reply_ctx).items()
-                if k != DM_ROW_KEY}
+                if not str(k).startswith(_INTERNAL_PREFIX)}
             if self._message_queue is not None:
                 self._message_queue.put_nowait(notice)
             if self._message_callback:

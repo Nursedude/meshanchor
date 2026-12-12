@@ -917,7 +917,8 @@ class TestSendPath:
         loop = asyncio.new_event_loop()
         try:
             ok = loop.run_until_complete(
-                handler._send_message("ping", destination="abcd")
+                # 1c Q1: a hex address is a key PREFIX of >= 6 (was "abcd")
+                handler._send_message("ping", destination="abcdef")
             )
         finally:
             loop.close()

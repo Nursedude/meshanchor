@@ -679,3 +679,182 @@ def test_a_trailing_newline_is_not_a_word(bad):
     assert reason_word(bad) == UNRECORDABLE
     assert companion_reason_word(SimpleNamespace(
         payload={"code_string": bad})) == "companion error"
+
+
+# ── BIC-2 MA 1c (operator grilling 12-12): resolution through the real
+# send path. Plan: .claude/plans/bic2_ma_1c_contact_resolution_2026_12_12.md
+
+P4 = {"public_key": bytes.fromhex("7eb0fa28" + "11" * 28),
+      "adv_name": "meshanchor p4"}
+BASE = {"public_key": bytes.fromhex("aabbccdd" + "22" * 28),
+        "adv_name": "Base Uno"}
+BASE2 = {"public_key": bytes.fromhex("aabb0000" + "33" * 28),
+         "adv_name": "Basecamp"}
+
+
+def _drain(handler):
+    out = []
+    while not handler._message_queue.empty():
+        out.append(handler._message_queue.get_nowait().content)
+    return out
+
+
+class TestR1cResolution(_Base):
+    def _reply(self, handler, dest="p3"):
+        # live traffic: the ctx's contact IS the @query the sender typed
+        return asyncio.run(handler._send_message(
+            "hi", destination=dest,
+            reply_ctx={"contact": dest, "origin": "moc3"}))
+
+    def test_ambiguous_query_sends_nothing_and_reads_ambiguous(
+            self, handler, store):
+        sent = AsyncMock()
+        self._wire(handler, sent, contacts=[BASE, BASE2, P4])
+        assert self._reply(handler, dest="base") is False
+        sent.assert_not_called()                      # Q14b: no TX
+        row = self._one(store)
+        assert row["status"] == "ambiguous" and row["contact"] == "base"
+        (text,) = _drain(handler)
+        assert "matches 2 MeshCore contacts" in text
+        assert '"Base Uno" (aabbccdd)' in text and '"Basecamp" (aabb0000)' in text
+
+    def test_row_records_the_query_and_the_resolved_contact(
+            self, handler, store):
+        self._wire(handler, _ok(7), contacts=[P4, BASE])
+        assert self._reply(handler, dest="MeshAnchor") is True
+        row = self._one(store)
+        assert row["contact"] == "MeshAnchor"
+        assert (row["resolved_name"], row["resolved_pk"]) == (
+            "meshanchor p4", "7eb0fa28")
+
+    def test_delivered_notice_names_the_resolved_contact(self, handler, store):
+        self._wire(handler, _ok(8), contacts=[P4, BASE])
+        self._reply(handler, dest="meshanchor")
+        asyncio.run(handler._on_ack(SimpleNamespace(
+            payload={"code": ack_code_hex(bytes([0, 0, 0, 8]))})))
+        texts = _drain(handler)
+        assert any(t.startswith('✓ "meshanchor p4" (7eb0fa28) received')
+                   for t in texts), texts
+
+    def test_no_receipt_notice_names_the_resolved_contact(
+            self, handler, store, monkeypatch):
+        import gateway.meshcore_dm_reply as mod
+        now = [1000.0]
+        monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+        self._wire(handler, _ok(9), contacts=[P4])
+        self._reply(handler, dest="7eb0fa")
+        now[0] += 1000.0
+        handler._sweep_dm_acks()
+        texts = _drain(handler)
+        assert any(t.startswith('✗ "meshanchor p4" (7eb0fa28): no receipt')
+                   for t in texts), texts
+
+    def test_mid_key_fragment_reads_no_contact(self, handler, store):
+        sent = AsyncMock()
+        self._wire(handler, sent, contacts=[P4])
+        assert self._reply(handler, dest="b0fa28") is False      # Q14c
+        sent.assert_not_called()
+        assert self._one(store)["status"] == "no_contact"
+
+    def test_ambiguous_plain_dm_writes_no_row_sends_nothing_is_witnessed(
+            self, handler, store):
+        sent = AsyncMock()
+        self._wire(handler, sent, contacts=[BASE, BASE2])
+        assert asyncio.run(handler._send_message("hi", destination="base")) is False
+        sent.assert_not_called()
+        assert store.recent() == []
+        assert handler.stats.get("meshcore_dm_dropped_contact_ambiguous") == 1
+
+
+class TestR7NitCtxNamesNeverRaise:
+    def test_a_raising_str_reads_unknown(self):
+        from gateway.meshcore_dm_ack_mixin import _ctx_names
+
+        class Bad:
+            def __str__(self):
+                raise RuntimeError("no")
+        assert _ctx_names({"contact": Bad(), "origin": "o"}) == ("?", "o")
+
+
+class TestR7TestGaps(_Base):
+    """1b r7 test gaps carried into 1c: m03, m09, m46."""
+
+    def test_m03_store_down_at_accept_then_registration_fails_one_row(
+            self, handler, store, monkeypatch):
+        real_accept = store.accept
+        store.accept = lambda *a, **k: (_ for _ in ()).throw(OSError("busy"))
+        self._wire(handler, _ok(11), contacts=[P4])
+        monkeypatch.setattr(handler._dm_acks, "register",
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                RuntimeError("register broke")))
+        asyncio.run(handler._send_message(
+            "hi", destination="meshanchor",
+            reply_ctx={"contact": "meshanchor", "origin": "moc3"}))
+        store.accept = real_accept
+        row = self._one(store)                     # the open() fallback row
+        assert row["status"] == "unwatchable"
+        assert (row["resolved_name"], row["resolved_pk"]) == (
+            "meshanchor p4", "7eb0fa28")
+
+    def test_m09_a_device_token_carrying_ack_never_reaches_the_mesh(
+            self, handler, store):
+        self._wire(handler, AsyncMock(return_value=SimpleNamespace(
+            is_error=lambda: True,
+            payload={"error_code": 9, "code_string": "ERR_BAD_PACKET"})))
+        self._reply(handler)
+        assert self._one(store)["reason"] == "ERR_BAD_PACKET"   # stored
+        (text,) = _drain(handler)
+        assert "ack" not in text.casefold() and "companion error" in text
+
+    @pytest.mark.parametrize("token,stored", [
+        ("E" * 40, "E" * 40), ("E" * 41, "companion error")])
+    def test_m46_reason_token_length_bound(self, handler, store, token, stored):
+        self._wire(handler, AsyncMock(return_value=SimpleNamespace(
+            is_error=lambda: True,
+            payload={"error_code": 9, "code_string": token})))
+        self._reply(handler)
+        assert self._one(store)["reason"] == stored
+
+
+
+class TestR1cReviewR1(_Base):
+    def _reply(self, handler, dest="p3"):
+        return asyncio.run(handler._send_message(
+            "hi", destination=dest,
+            reply_ctx={"contact": dest, "origin": "moc3"}))
+
+    def test_short_hex_query_names_the_six_char_rule(self, handler, store):
+        sent = AsyncMock()
+        self._wire(handler, sent, contacts=[P4])
+        assert self._reply(handler, dest="7eb0") is False
+        sent.assert_not_called()
+        row = self._one(store)
+        assert row["status"] == "no_contact"
+        assert row["reason"] == "hex address under 6 chars"
+        (text,) = _drain(handler)
+        assert "at least 6 hex characters" in text
+
+    def test_a_short_name_like_query_keeps_the_plain_notice(self, handler, store):
+        self._wire(handler, AsyncMock(), contacts=[P4])
+        self._reply(handler, dest="zz")
+        (text,) = _drain(handler)
+        assert "6 hex" not in text and "no MeshCore contact matching 'zz'" in text
+
+
+class TestR1cNoticeMetadataStaysExternal(_Base):
+    def test_resolved_contact_never_rides_the_notice_metadata(
+            self, handler, store):
+        self._wire(handler, _ok(12), contacts=[P4])
+        asyncio.run(handler._send_message(
+            "hi", destination="meshanchor",
+            reply_ctx={"contact": "meshanchor", "origin": "moc3"}))
+        asyncio.run(handler._on_ack(SimpleNamespace(
+            payload={"code": ack_code_hex(bytes([0, 0, 0, 12]))})))
+        msgs = []
+        while not handler._message_queue.empty():
+            msgs.append(handler._message_queue.get_nowait())
+        assert msgs
+        for m in msgs:
+            meta = m.metadata["dm_reply_notice"]
+            assert not [k for k in meta if str(k).startswith("_dm_")], meta
+            assert meta == {"contact": "meshanchor", "origin": "moc3"}

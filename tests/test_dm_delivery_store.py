@@ -228,3 +228,99 @@ class TestR5StoreRefusesFreeText:
         rid = store.accept("p3", "o", ts=1.0)
         store.close(rid, "send_error", reason=reason)
         assert _only(store.recent(now=2.0))["reason"] == reason
+
+
+# ── BIC-2 MA 1c (Q7): the row keeps the QUERY and records whom it resolved to
+
+
+class TestR1cResolvedContact:
+    def test_accepted_row_records_its_resolution(self, store):
+        rid = store.accept("base", "moc3", ts=1.0)
+        store.resolved(rid, "Base Uno", "aabbccdd")
+        row = _only(store.recent(now=2.0))
+        assert (row["contact"], row["resolved_name"], row["resolved_pk"]) == (
+            "base", "Base Uno", "aabbccdd")
+
+    def test_an_unresolved_row_reads_none_its_outcome_says_why(self, store):
+        # review r1 #1: "" would overlap a real (nameless) resolution
+        store.record("nobody", "moc3", "no_contact", ts=1.0)
+        row = _only(store.recent(now=2.0))
+        assert (row["resolved_name"], row["resolved_pk"]) == (None, None)
+
+    def test_an_accepted_row_is_unresolved_until_resolved(self, store):
+        store.accept("q", "o", ts=1.0)
+        row = _only(store.recent(now=2.0))
+        assert (row["resolved_name"], row["resolved_pk"]) == (None, None)
+
+    def test_a_nameless_contact_resolves_to_empty_name_not_none(self, store):
+        rid = store.accept("7eb0fa", "o", ts=1.0)
+        store.resolved(rid, "", "7eb0fa28")
+        row = _only(store.recent(now=2.0))
+        assert (row["resolved_name"], row["resolved_pk"]) == ("", "7eb0fa28")
+
+    def test_fallback_rows_carry_the_resolution_too(self, store):
+        store.open("base", "moc3", window_s=6.0, ts=1.0,
+                   resolved_name="Base Uno", resolved_pk="aabbccdd")
+        store.record("p", "moc3", "refused", ts=2.0,
+                     resolved_name="p4", resolved_pk="7eb0fa28")
+        assert [(r["resolved_name"], r["resolved_pk"])
+                for r in store.recent(now=3.0)] == [
+            ("p4", "7eb0fa28"), ("Base Uno", "aabbccdd")]
+
+    def test_resolution_is_sanitised(self, store):
+        rid = store.accept("q", "o", ts=1.0)
+        store.resolved(rid, "a\x00b\x1b[2J" + "z" * 100, "AABBCCDD-not-hex")
+        row = _only(store.recent(now=2.0))
+        assert "\x00" not in row["resolved_name"] and "\x1b" not in row["resolved_name"]
+        assert len(row["resolved_name"]) <= 64
+        assert row["resolved_pk"] == ""     # unusable key: resolved, key unknown
+
+    def test_resolving_a_gone_row_is_loud(self, store):
+        with pytest.raises(LookupError):
+            store.resolved(999, "x", "aabbccdd")
+
+    def test_ambiguous_is_a_terminal_outcome(self, store):
+        store.record("base", "moc3", "ambiguous", ts=1.0)
+        assert _only(store.recent(now=2.0))["status"] == "ambiguous"
+
+
+class TestR1cSchemaUpgrade:
+    """meshanchor-server's store predates 1c: the writer adds the columns;
+    a reader on the old table never crashes, and says 'not recorded'."""
+
+    OLD = ("CREATE TABLE dm_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+           " ts_accepted REAL NOT NULL, ts_aired REAL,"
+           " contact TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '',"
+           " window_s REAL, outcome TEXT, reason TEXT NOT NULL DEFAULT '',"
+           " elapsed_s REAL, ts_outcome REAL)")
+
+    def _old_db(self, tmp_path):
+        import sqlite3
+        db = tmp_path / "delivery_counters.db"
+        c = sqlite3.connect(db)
+        c.execute(self.OLD)
+        c.execute("CREATE TABLE dm_meta (key TEXT PRIMARY KEY, value REAL NOT NULL)")
+        c.execute("INSERT INTO dm_meta VALUES ('writer_started_ts', 1.0)")
+        c.execute("INSERT INTO dm_outcomes(ts_accepted, contact, origin, outcome)"
+                  " VALUES (1.0, 'p4', 'moc3', 'delivered')")
+        c.commit()
+        c.close()
+        return db
+
+    def test_reader_on_the_old_table_reads_none(self, tmp_path):
+        db = self._old_db(tmp_path)
+        row = _only(DmDeliveryStore(db_path=db, writer=False).recent(now=2.0))
+        assert row["status"] == "delivered"
+        assert (row["resolved_name"], row["resolved_pk"]) == (None, None)
+
+    def test_writer_upgrades_in_place_and_keeps_old_rows(self, tmp_path):
+        db = self._old_db(tmp_path)
+        w = DmDeliveryStore(db_path=db)
+        rid = w.accept("base", "moc3", ts=3.0)
+        w.resolved(rid, "Base Uno", "aabbccdd")
+        rows = w.recent(now=4.0)
+        # review r1 #1: the pre-1c row reads None ("not recorded"), never ""
+        assert [(r["contact"], r["resolved_name"], r["resolved_pk"])
+                for r in rows] == [("base", "Base Uno", "aabbccdd"),
+                                   ("p4", None, None)]
+        DmDeliveryStore(db_path=db)               # idempotent

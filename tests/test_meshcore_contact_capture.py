@@ -94,7 +94,8 @@ class TestCapture:
 
     def test_pubkey_prefix_entry_matches(self):
         mc = _FakeMeshCore()
-        h = _bare_handler(["abab"], mc)
+        # 1c Q1/Q6: a hex entry is a key PREFIX of >= 6 chars (was "abab")
+        h = _bare_handler(["ababab"], mc)
         asyncio.run(h._on_new_contact(
             SimpleNamespace(payload=_contact("whoever", "ab" * 32))))
         assert len(mc.commands.added) == 1
@@ -160,3 +161,54 @@ class TestConfigDefault:
         from gateway.config import GatewayConfig
         cfg = GatewayConfig()
         assert cfg.meshcore.repliable_contacts == []
+
+
+class TestR1cCaptureIsStrict:
+    """BIC-2 MA 1c Q6: the allowlist is config-authored and capture STORES a
+    contact on the radio — exact normalised name or hex prefix >= 6 only."""
+
+    def _added(self, entry, name="meshanchor p4", pk="7eb0fa28" + "11" * 28):
+        mc = _FakeMeshCore()
+        h = _bare_handler([entry], mc)
+        asyncio.run(h._on_new_contact(SimpleNamespace(payload=_contact(name, pk))))
+        return len(mc.commands.added)
+
+    def test_name_is_case_and_width_insensitive(self):
+        assert self._added("MeshAnchor P4") == 1
+
+    def test_name_prefix_never_captures(self):
+        assert self._added("meshanchor") == 0
+
+    def test_mid_key_fragment_never_captures(self):
+        assert self._added("b0fa28") == 0
+
+    def test_short_hex_never_captures(self):
+        assert self._added("7eb0f") == 0
+
+    def test_live_allowlist_shapes_still_capture(self):
+        # meshanchor-server's entries 12-12: 8-hex, "meshanchor p1", "CME1"
+        assert self._added("51d12a51", "x", "51d12a51" + "00" * 28) == 1
+        assert self._added("meshanchor p1", "meshanchor p1") == 1
+        assert self._added("CME1", "CME1") == 1
+
+
+
+class TestR1cReviewR1ShortHexEntryIsLoud:
+    def test_short_hex_entry_warns_and_counts(self, caplog):
+        import logging
+        mc = _FakeMeshCore()
+        with caplog.at_level(logging.WARNING):
+            h = _bare_handler(["7eb0", "CME1", "ababab"], mc)
+            h._warn_unusable_capture_entries()
+        assert h.stats["meshcore_capture_entry_short_hex"] == 1
+        assert any("7eb0" in r.getMessage() and "6" in r.getMessage()
+                   for r in caplog.records)
+
+    def test_clean_allowlist_is_quiet(self, caplog):
+        import logging
+        mc = _FakeMeshCore()
+        with caplog.at_level(logging.WARNING):
+            h = _bare_handler(["CME1", "51d12a51"], mc)
+            h._warn_unusable_capture_entries()
+        assert "meshcore_capture_entry_short_hex" not in h.stats
+        assert not [r for r in caplog.records if "6 hex" in r.getMessage()]

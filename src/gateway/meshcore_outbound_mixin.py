@@ -26,6 +26,8 @@ from utils.boundary_timing import timed_boundary
 from utils.tx_guard import TransmitBlocked
 
 from .canonical_message import CanonicalMessage, Protocol
+from .meshcore_contact_match import (HEX_MIN, ambiguous_notice,
+                                     is_short_hex, resolve)
 from .meshcore_dm_reply import (companion_device_refusal, companion_error,
                                 companion_reason_word, notice_name)
 from .meshcore_simulator import MeshCoreSimulator
@@ -295,8 +297,31 @@ class MeshCoreOutboundMixin:
                              "contact lookup failed")
                         return False
                     contacts = self._extract_contacts(contacts_evt)
-                    contact = self._find_contact(contacts, destination)
+                    res = resolve(contacts, destination)
+                    if res.kind == "ambiguous":
+                        # several contacts match: refused, NEVER a guess —
+                        # a guess can DM the wrong person and read
+                        # "delivered" (BIC-2 MA 1c Q3)
+                        with self._stats_lock:
+                            self.stats.setdefault(
+                                'meshcore_dm_dropped_contact_ambiguous', 0)
+                            self.stats[
+                                'meshcore_dm_dropped_contact_ambiguous'] += 1
+                        logger.warning(
+                            f"MeshCore DM dropped — {len(res.candidates)} "
+                            f"contacts match {destination!r}; refused, "
+                            f"not guessed")
+                        if reply_ctx is not None:
+                            self._store_dm_final(reply_ctx, "ambiguous",
+                                                 "matched several contacts")
+                            self._emit_dm_notice(
+                                ambiguous_notice(destination, res), reply_ctx)
+                        _rec("dropped", msg_id, "destination_unreachable",
+                             f"ambiguous {destination}")
+                        return False
+                    contact = res.contact
                     if contact:
+                        reply_ctx = self._note_dm_resolved(reply_ctx, contact)
                         # past here an exception may come after the radio
                         # keyed: "send_error", never "not_sent" (r2 I4)
                         airing = True
@@ -337,14 +362,21 @@ class MeshCoreOutboundMixin:
                     f"see persistent_issues channel-0-leak-2026-05-19."
                 )
                 if reply_ctx is not None:
-                    self._store_dm_final(reply_ctx, "no_contact",
-                                         "no contact matched the address")
+                    # a short all-hex query is never a key address: name the
+                    # RULE, not a bare miss (1c review r1 #3)
+                    short = is_short_hex(destination)
+                    self._store_dm_final(
+                        reply_ctx, "no_contact",
+                        f"hex address under {HEX_MIN} chars" if short
+                        else "no contact matched the address")
                     # An addressed reply must not vanish silently: tell the
                     # originating mesh the address didn't resolve.
+                    hint = (f" (a key address needs at least {HEX_MIN} hex "
+                            f"characters)" if short else "")
                     self._emit_dm_notice(
                         f"✗ no MeshCore contact matching "
-                        f"'{notice_name(destination)}' — reply not delivered",
-                        reply_ctx)
+                        f"'{notice_name(destination)}'{hint} — reply not "
+                        f"delivered", reply_ctx)
                 _rec("dropped", msg_id, "destination_unreachable",
                            f"no contact {destination}")
                 return False
@@ -430,37 +462,11 @@ class MeshCoreOutboundMixin:
         return []
 
     def _find_contact(self, contacts: List[Any], address: str) -> Optional[Any]:
-        """
-        Find a MeshCore contact matching the given address.
-
-        Args:
-            contacts: List of contact objects from meshcore_py
-            address: Address to match (pubkey prefix or name)
-
-        Returns:
-            Matching contact object or None.
-        """
-        if not contacts:
-            return None
-
-        for contact in contacts:
-            # Match by public key prefix
-            if isinstance(contact, dict):
-                pk = contact.get('public_key', b'')
-                name = contact.get('adv_name', '')
-            else:
-                pk = getattr(contact, 'public_key', b'')
-                name = getattr(contact, 'adv_name', '')
-
-            if isinstance(pk, bytes):
-                pk_hex = pk.hex()
-            else:
-                pk_hex = str(pk)
-
-            if address in pk_hex or address == name:
-                return contact
-
-        return None
+        """The ONE contact ``address`` resolves to, or None — none matched
+        OR several did (an ambiguous address is never guessed). Rules:
+        ``meshcore_contact_match.resolve`` (BIC-2 MA 1c). Callers that must
+        tell "ambiguous" from "none" call ``resolve`` directly."""
+        return resolve(contacts, address).contact
 
     def send_text(self, message: str, destination: str = None,
                   channel: int = 0,
