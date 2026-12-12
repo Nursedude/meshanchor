@@ -77,7 +77,11 @@ def test_companion_refused_dm_with_reply_ctx_emits_a_negative_notice(handler):
     contact = {"public_key": b"\xab\xcd", "adv_name": "p3"}
     cmds = MagicMock()
     cmds.get_contacts = AsyncMock(return_value=SimpleNamespace(payload=[contact]))
-    cmds.send_msg = AsyncMock(return_value=_Evt("command_error", {"reason": "timeout"}))
+    # a device ERR frame = a true refusal. (A "timeout"/"no_event_received"
+    # reason is the companion NOT ANSWERING — unknown, not refused: MA 1b r3,
+    # pinned in test_meshcore_dm_reply.)
+    cmds.send_msg = AsyncMock(return_value=_Evt(
+        "command_error", {"error_code": 3, "code_string": "ERR_CODE_TABLE_FULL"}))
     handler._connected = True
     handler._meshcore = MagicMock(commands=cmds)
     handler._emit_dm_notice = MagicMock()
@@ -85,6 +89,9 @@ def test_companion_refused_dm_with_reply_ctx_emits_a_negative_notice(handler):
     assert _run(handler._send_message("hi", destination="abcd", reply_ctx=ctx)) is False
     handler._emit_dm_notice.assert_called_once()
     text, got_ctx = handler._emit_dm_notice.call_args[0]
-    assert got_ctx is ctx and "timeout" in text and "not delivered" in text
+    # 1b: the notice carries the context the row was opened under (the
+    # caller's keys, plus the row id the store gave it at acceptance)
+    assert {k: v for k, v in got_ctx.items() if k != "_dm_row"} == ctx
+    assert "ERR_CODE_TABLE_FULL" in text and "not delivered" in text
     (ev,) = [e for e in dc.get_singleton().recent() if e.protocol == "meshcore"]
     assert ev.state is dc.DeliveryState.DROPPED

@@ -252,6 +252,16 @@ class MeshCoreHandler(MeshCoreRadioOpsMixin, MeshCoreDmAckMixin, MeshCoreOracleM
         # Directed-DM replies awaiting their path ACK (prototype 2026-08-28).
         # Only touched from the handler's asyncio loop.
         self._dm_acks = PendingDmAcks()
+        # BIC-2 MA 1b: one on-disk row per bridged reply DM. A store that
+        # cannot open leaves None; every reply then bumps
+        # meshcore_dm_store_unavailable (never silent, never fatal).
+        try:
+            from .dm_delivery import DmDeliveryStore
+            self._dm_store = DmDeliveryStore()
+        except Exception as e:
+            self._dm_store = None
+            logger.warning(f"DM delivery store unavailable — bridged reply "
+                           f"outcomes will not be kept on disk: {e}")
 
         # Register as the active handler for cross-module access (config_api).
         _set_active_handler(self)

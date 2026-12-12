@@ -140,7 +140,10 @@ INVENTORY: List[DBSpec] = [
             "twin): leg_buckets (5-min per-leg outcome counts, pruned on "
             "insert past 24 h + 2 buckets, gateway.delivery_legs) + leg_meta "
             "(since_ts, set by the first leg write); events gained a source "
-            "column (ALTER-migrated)."
+            "column (ALTER-migrated). BIC-2 MA 1b: dm_outcomes (one row per "
+            "bridged MeshCore reply DM, ids/names/outcome/timings, no text; "
+            "ring of 500 pruned on insert, gateway.dm_delivery; served as "
+            "/api/gateway/dm_delivery)."
         ),
     ),
     DBSpec(

@@ -461,6 +461,7 @@ class MapRequestHandler(
             "/api/messages/queue", "/api/messages/rx-status",
             "/api/messages/received",
             "/api/gateway/queue", "/api/gateway/delivery",
+            "/api/gateway/dm_delivery",
             "/api/network/topology", "/api/weather",
             "/api/websocket/status", "/api/proxy/status",
             "/api/radio/info", "/api/radio/nodes",
@@ -590,6 +591,8 @@ class MapRequestHandler(
             self._serve_gateway_queue()
         elif self.path == '/api/gateway/delivery' or self.path == '/api/gateway/delivery/':
             self._serve_gateway_delivery()
+        elif self.path in ('/api/gateway/dm_delivery', '/api/gateway/dm_delivery/'):
+            self._serve_gateway_dm_delivery()
         elif self.path == '/api/websocket/status' or self.path == '/api/websocket/status/':
             self._serve_websocket_status()
         elif self.path == '/api/network/topology' or self.path == '/api/network/topology/':

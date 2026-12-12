@@ -884,13 +884,14 @@ class TestR3AckPins:
 
     def test_refused_notice_withholds_the_name_not_the_notice(self):
         h = _bare_handler()
-        h._notice_dm_refused("Jack", "timeout", {"contact": "Jack"})
+        h._notice_dm_refused("Jack", "ERR_CODE_X", {"contact": "Jack"}, device=True)
         (n,) = [h._message_queue.get_nowait().content]
         assert "(name withheld)" in n and "ack" not in n.lower()
 
     def test_an_ack_bearing_companion_error_becomes_generic(self):
         h = _bare_handler()
-        h._notice_dm_refused("CME1", "ERR_CODE_BAD_PACKET", {"contact": "CME1"})
+        h._notice_dm_refused("CME1", "ERR_CODE_BAD_PACKET", {"contact": "CME1"},
+                             device=True)
         (n,) = [h._message_queue.get_nowait().content]
         assert "companion error" in n and "ack" not in n.lower()
         assert h.stats.get("meshcore_dm_notice_withheld_ack") is None
@@ -1036,12 +1037,29 @@ class TestR4SendPathPins(TestUnwatchedSendsAdvanceTheRadioTable):
     def test_a_refused_reply_tells_the_requester(self, handler):
         import asyncio
         from unittest.mock import AsyncMock
+        # a device ERR frame: a true refusal (reader.py: code_string)
         self._wire(handler, AsyncMock(return_value=SimpleNamespace(
-            is_error=lambda: True, payload={"reason": "timeout"})))
+            is_error=lambda: True,
+            payload={"error_code": 3, "code_string": "ERR_CODE_TABLE_FULL"})))
         asyncio.run(handler._send_message(
             "hi", destination="p3", reply_ctx={"contact": "p3", "origin": "o"}))
         (n,) = [handler._message_queue.get_nowait().content]
-        assert n.startswith("✗") and "timeout" in n
+        assert n.startswith("✗") and "ERR_CODE_TABLE_FULL" in n
+
+    @pytest.mark.parametrize("why", ["timeout", "no_event_received"])
+    def test_a_companion_that_did_not_answer_is_unknown_not_refused(
+            self, handler, why):
+        # MA 1b review r3: meshcore_py returns these after the WAIT expired —
+        # the command was written; the radio may have keyed
+        import asyncio
+        from unittest.mock import AsyncMock
+        self._wire(handler, AsyncMock(return_value=SimpleNamespace(
+            is_error=lambda: True, payload={"reason": why})))
+        asyncio.run(handler._send_message(
+            "hi", destination="p3", reply_ctx={"contact": "p3", "origin": "o"}))
+        (n,) = [handler._message_queue.get_nowait().content]
+        assert n.startswith("?") and "unknown whether" in n
+        assert "not delivered" not in n and "ack" not in n.lower()
 
     def test_a_watched_send_takes_exactly_one_slot(self, handler):
         import asyncio
@@ -1075,7 +1093,7 @@ class TestR4Nits:
     def test_name_and_reason_cannot_join_into_ack(self):
         import re
         h = _bare_handler()
-        h._notice_dm_refused("Kona", "ck_timeout", {"contact": "Kona"})
+        h._notice_dm_refused("Kona", "ck_timeout", {"contact": "Kona"}, device=True)
         (n,) = [h._message_queue.get_nowait().content]
         assert "ack" not in re.sub(r"[^0-9a-z]", "", n.lower())
 

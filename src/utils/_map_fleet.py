@@ -962,3 +962,46 @@ class FleetEndpointsMixin:
                 {"error": "delivery_counters_unavailable", "reason": str(e)},
                 status=500,
             )
+
+    def _serve_gateway_dm_delivery(self):
+        """Bridged MeshCore reply DMs, one row each (BIC-2 MA 1b).
+
+        ``state: ok`` — rows newest first with a derived ``status`` + counts
+        per status + when the MeshCore writer last opened the store.
+        ``state: no_writer`` — no writer ever opened the store here (file,
+        tables or writer mark missing): NO rows key, because "nothing
+        observed" is not "no replies" (review r2 I2). This reader creates
+        nothing. A store that exists but cannot be read is a 500 with the
+        reason. Trusted callers only (review r1): the rows say who on the
+        mesh messaged whom, and when.
+        """
+        if self._reject_if_untrusted():
+            return
+        try:
+            import time as _time
+            from gateway.dm_delivery import (DmDeliveryStore, GRACE_S,
+                                             QUEUED_MAX_S, RING_CAP,
+                                             StoreNotInitialised)
+            store = DmDeliveryStore(writer=False)
+            try:
+                writer_ts = store.writer_started_ts()
+                rows = store.recent(limit=RING_CAP)
+            except StoreNotInitialised as e:
+                self._serve_json({
+                    "state": "no_writer", "reason": str(e),
+                    "generated_ts": _time.time()}, status=200)
+                return
+            counts = {}
+            for r in rows:
+                counts[r["status"]] = counts.get(r["status"], 0) + 1
+            self._serve_json({
+                "state": "ok", "writer_started_ts": writer_ts,
+                "rows": rows, "counts": counts, "grace_s": GRACE_S,
+                "queued_max_s": QUEUED_MAX_S, "ring_cap": RING_CAP,
+                "generated_ts": _time.time(),
+            }, status=200)
+        except Exception as e:
+            self._serve_json(
+                {"error": "dm_delivery_unavailable", "reason": str(e)},
+                status=500,
+            )

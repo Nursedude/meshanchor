@@ -25,6 +25,7 @@ READ-ONLY and LOCAL-ONLY. It never opens the DB, never touches a service.
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -123,7 +124,10 @@ def fmt_age(age_s: Optional[float]) -> str:
 def _num(v) -> Optional[float]:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    return float(v)
+    try:
+        return float(v)
+    except OverflowError:        # a JSON int past float range is no number
+        return None
 
 
 def _fetch(path: str, fetcher=None) -> Tuple[Optional[dict], Optional[str]]:
@@ -304,6 +308,103 @@ def queue_leg(now: float, organ: str, fetcher=None) -> Leg:
     return leg
 
 
+DM_ROWS_SHOWN = 15
+"""Newest reply rows listed; the rest are counted (the map serves up to 500)."""
+
+#: status word → (mark, words). A missing receipt is UNKNOWN, never "failed";
+#: a row with no outcome names the likely cause without asserting it.
+#: Pinned equal to gateway.dm_delivery.STATUSES by test (hfm #7).
+_DM_WORDS = {
+    "delivered": ("✓", "delivered"),
+    "late": ("✓", "delivered late"),
+    "no_receipt": ("✗", "no receipt in the window — may still have arrived"),
+    "cannot_confirm": ("?", "cannot confirm"),
+    "refused": ("✗", "companion refused the send (device error) — not delivered"),
+    "no_contact": ("✗", "no contact matched — not sent"),
+    "unwatchable": ("?", "sent, no receipt code — cannot confirm"),
+    "not_sent": ("✗", "not sent — never handed to the radio"),
+    "send_error": ("?", "send error — unknown whether it aired"),
+    "queued": ("…", "accepted, waiting for the send"),
+    "waiting": ("…", "sent, waiting for a receipt"),
+    "unknown": ("?", "UNKNOWN — no outcome recorded (bridge stopped "
+                     "or restarted before it closed?)"),
+}
+
+#: statuses whose stored reason is shown (a companion word or an exception
+#: type — never message text)
+_DM_SHOW_REASON = frozenset({"refused", "not_sent", "send_error"})
+
+
+def _count(v) -> str:
+    """An int as itself; anything else is not a count."""
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) else "?"
+
+
+def _when(ts: Optional[float]) -> str:
+    try:
+        return time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else "?"
+    except (OverflowError, ValueError, OSError):
+        return "?"
+
+
+def dm_reply_leg(now: float, organ: str, fetcher=None) -> Leg:
+    """Bridged MeshCore "@contact" reply DMs, one line each (BIC-2 MA 1b).
+
+    Shown, never judged: no rate, no alarm (observe before alarm — there is
+    no soak baseline yet). Only an unreadable source changes the headline.
+    Names are mesh-authored: rendered through ``printable`` (a NUL once
+    made the whole screen unrenderable, review r2 I1).
+    """
+    from gateway.dm_delivery import REASON_MAX, printable
+    title = "MeshCore reply DMs (bridged @contact)"
+    source = MAP_BASE + "/api/gateway/dm_delivery"
+    doc, why = _fetch("/api/gateway/dm_delivery", fetcher)
+    if doc is None:
+        return _unreadable_leg(title, source, organ, printable(why, 200))
+    if doc.get("state") == "no_writer":
+        return Leg(title, INERT, source,
+                   why=("no MeshCore writer has opened the reply store on "
+                        "this box (MeshCore not enabled, or the gateway "
+                        "predates this view) — reply outcomes are NOT "
+                        "observed here"))
+    rows = doc.get("rows")
+    if doc.get("state") != "ok" or not isinstance(rows, list) or not all(
+            isinstance(r, dict) for r in rows):
+        return Leg(title, UNKNOWN, source,
+                   why="the map's reply has no readable state + rows — "
+                       "unreadable, not empty")
+    stamps = [_num(r.get("ts_accepted")) for r in rows]
+    newest = max((t for t in stamps if t is not None and math.isfinite(t)),
+                 default=0.0)
+    leg = Leg(title, OK, source, (now - newest) if newest else None)
+    if not rows:
+        leg.lines.append("none recorded — no bridged reply DM has been "
+                         "accepted since the MeshCore writer opened the store")
+        return leg
+    counts = doc.get("counts") if isinstance(doc.get("counts"), dict) else {}
+    order = [k for k in _DM_WORDS if counts.get(k)]
+    parts = [f"{k.replace('_', ' ')} {_count(counts[k])}" for k in order]
+    other = sum(v for k, v in counts.items() if k not in _DM_WORDS
+                and isinstance(v, int) and not isinstance(v, bool))
+    if other:
+        parts.append(f"other {other}")       # a status this screen predates
+    leg.lines.append(f"{len(rows)} recorded: " + " · ".join(parts))
+    for r in rows[:DM_ROWS_SHOWN]:
+        st = printable(r.get("status", "unknown"), 20)
+        mark, words = _DM_WORDS.get(st, ("?", f"status {st!r} not understood"))
+        el = _num(r.get("elapsed_s"))
+        took = f" {el:.1f}s" if el is not None and st in ("delivered", "late") else ""
+        reason = r.get("reason") if st in _DM_SHOW_REASON else ""
+        leg.lines.append(
+            f"{_when(_num(r.get('ts_accepted')))} {mark} "
+            f"{printable(r.get('contact') or '?', 20)} ← "
+            f"{printable(r.get('origin') or '?', 20)}: {words}{took}"
+            + (f" ({printable(reason, min(60, REASON_MAX))})" if reason else ""))
+    if len(rows) > DM_ROWS_SHOWN:
+        leg.lines.append(f"  … {len(rows) - DM_ROWS_SHOWN} older not listed")
+    return leg
+
+
 # ── entry point ─────────────────────────────────────────────────────────
 
 
@@ -315,7 +416,8 @@ def gather(home: Optional[str] = None, now: Optional[float] = None,
         from utils.paths import get_real_user_home
         home = str(get_real_user_home())
     organ = _organ_state(DAEMON_UNIT, unit_resolver, unit_enabled_fn)
-    legs = [delivery_leg(now, organ, fetcher), queue_leg(now, organ, fetcher)]
+    legs = [delivery_leg(now, organ, fetcher), queue_leg(now, organ, fetcher),
+            dm_reply_leg(now, organ, fetcher)]
     peers, leftovers = [], []
     for app, rel, unit in PEER_RECORDS:
         path = os.path.join(home, rel)

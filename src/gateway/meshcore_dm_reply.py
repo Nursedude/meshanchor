@@ -97,6 +97,11 @@ def parse_directed_reply(content: str) -> Optional[DirectedReply]:
 RADIO_ACK_TABLE_SLOTS = 8
 
 
+MIN_DM_ACK_WINDOW_S = 2.0
+"""Floor on one watch's window. One constant for the registry and the
+reply store's row (MA 1b review r2 N3, hfm #5)."""
+
+
 class DmAckOutcome(NamedTuple):
     """One watched DM's ending. ``kind`` is one of:
 
@@ -190,7 +195,7 @@ class PendingDmAcks:
         # keeping it would let this send's ACK read as ITS late receipt
         self._late.pop(code, None)
         out.extend(self._advance())
-        window = max(2.0, timeout_s)
+        window = max(MIN_DM_ACK_WINDOW_S, timeout_s)
         self._pending[code] = {"ctx": entry_ctx, "sent": now,
                                "seq": self._sends, "window": window,
                                "deadline": now + window}
@@ -317,6 +322,48 @@ def ack_code_hex(value: Any) -> str:
     if isinstance(value, str):
         return value.strip().lower()
     return ""
+
+
+_REASON_TOKEN = re.compile(r"[A-Za-z0-9_]{1,40}")     # fullmatch only
+
+
+def companion_reason_word(evt: Any) -> str:
+    """The companion's reason as a bare TOKEN (``code_string`` first, then
+    ``reason``), else the fixed word "companion error". meshcore_py's
+    ``{"error": str(e)}`` is free text that can quote the message being sent:
+    never stored (MA 1b review r2 N1 + r5 I1, same kind twice → this seam).
+    Never raises."""
+    try:
+        payload = getattr(evt, "payload", None)
+        if isinstance(payload, dict):
+            for key in ("code_string", "reason"):
+                v = payload.get(key)
+                if isinstance(v, str) and _REASON_TOKEN.fullmatch(v):
+                    return v
+    except Exception:
+        pass
+    return "companion error"
+
+
+def companion_device_refusal(evt: Any) -> bool:
+    """True only on POSITIVE evidence the companion refused: a device ERR
+    frame (reader.py: ``{"error_code": n, "code_string": "ERR_CODE_…"}``).
+    Every other ERROR event — meshcore_py's "timeout" / "no_event_received"
+    after its wait expired, a bare "error", an empty payload — may follow a
+    send that already keyed: UNKNOWN, never "not delivered". MA 1b review
+    r3 + r4 (same kind twice → this seam: the default is the honest side).
+    Never raises."""
+    try:
+        payload = getattr(evt, "payload", None)
+        if not isinstance(payload, dict):
+            return False
+        code = payload.get("error_code")
+        cs = payload.get("code_string")
+        # a VALUE, not a key: None / "" / a bool is no evidence (r5 nit 5)
+        return ((isinstance(code, int) and not isinstance(code, bool))
+                or (isinstance(cs, str) and cs.strip() != ""))
+    except Exception:
+        return False
 
 
 def companion_error(evt: Any) -> Optional[str]:

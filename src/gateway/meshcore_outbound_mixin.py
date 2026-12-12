@@ -26,7 +26,8 @@ from utils.boundary_timing import timed_boundary
 from utils.tx_guard import TransmitBlocked
 
 from .canonical_message import CanonicalMessage, Protocol
-from .meshcore_dm_reply import companion_error, notice_name
+from .meshcore_dm_reply import (companion_device_refusal, companion_error,
+                                companion_reason_word, notice_name)
 from .meshcore_simulator import MeshCoreSimulator
 from .message_queue_models import SendRefused
 
@@ -242,6 +243,7 @@ class MeshCoreOutboundMixin:
 
         if not self._meshcore or not self._connected:
             _rec("dropped", msg_id, "non_retriable_error", "not connected")
+            self._store_dm_final(reply_ctx, "not_sent", "not connected")
             return False
 
         # RF egress chokepoint — every MeshCore send funnels through here,
@@ -251,12 +253,25 @@ class MeshCoreOutboundMixin:
         # OUTSIDE the try, so the refusal cannot be absorbed into
         # "send failed".
         if not isinstance(self._meshcore, MeshCoreSimulator):
-            from utils.tx_guard import assert_meshcore_tx_allowed
-            assert_meshcore_tx_allowed(
-                kind="meshcore_tx",
-                detail=f"meshcore_handler send dest={destination!r} "
-                       f"text={text[:40]!r}")
+            from utils.tx_guard import (TransmitBlocked,
+                                        assert_meshcore_tx_allowed)
+            try:
+                assert_meshcore_tx_allowed(
+                    kind="meshcore_tx",
+                    detail=f"meshcore_handler send dest={destination!r} "
+                           f"text={text[:40]!r}")
+            except TransmitBlocked:
+                # the refusal still propagates; the reply still gets its row
+                self._store_dm_final(reply_ctx, "not_sent",
+                                     "refused by tx_guard")
+                raise
+            except Exception as e:
+                # the guard itself failed: still before any send (r3 nit)
+                self._store_dm_final(reply_ctx, "not_sent",
+                                     f"tx_guard error {type(e).__name__}")
+                raise
 
+        airing = False
         try:
             if destination:
                 # Direct message — resolve the contact first. get_contacts()
@@ -266,15 +281,34 @@ class MeshCoreOutboundMixin:
                 if hasattr(self._meshcore, 'commands'):
                     with timed_boundary("meshcore.get_contacts"):
                         contacts_evt = await self._meshcore.commands.get_contacts()
+                    if companion_error(contacts_evt) is not None:
+                        # an ERROR event is an UNOBSERVED list, not an empty
+                        # one: never "no contact matched" (MA 1b r5 #2)
+                        self._store_dm_final(reply_ctx, "not_sent",
+                                             "contact lookup failed")
+                        if reply_ctx is not None:
+                            self._emit_dm_notice(
+                                f"✗ MeshCore contact lookup failed for "
+                                f"'{notice_name(destination)}' — reply not "
+                                f"sent", reply_ctx)
+                        _rec("dropped", msg_id, "non_retriable_error",
+                             "contact lookup failed")
+                        return False
                     contacts = self._extract_contacts(contacts_evt)
                     contact = self._find_contact(contacts, destination)
                     if contact:
+                        # past here an exception may come after the radio
+                        # keyed: "send_error", never "not_sent" (r2 I4)
+                        airing = True
                         with timed_boundary("meshcore.send_msg",
                                             target=destination):
                             send_evt = await self._meshcore.commands.send_msg(contact, text)
                         err = companion_error(send_evt)
                         if err is not None:
-                            self._notice_dm_refused(destination, err, reply_ctx)
+                            self._notice_dm_refused(
+                                destination, err, reply_ctx,
+                                device=companion_device_refusal(send_evt),
+                                word=companion_reason_word(send_evt))
                             return _companion_refused(err, msg_id, f"DM {destination!r}",
                                               source=source)
                         if reply_ctx is not None:
@@ -303,6 +337,8 @@ class MeshCoreOutboundMixin:
                     f"see persistent_issues channel-0-leak-2026-05-19."
                 )
                 if reply_ctx is not None:
+                    self._store_dm_final(reply_ctx, "no_contact",
+                                         "no contact matched the address")
                     # An addressed reply must not vanish silently: tell the
                     # originating mesh the address didn't resolve.
                     self._emit_dm_notice(
@@ -339,6 +375,12 @@ class MeshCoreOutboundMixin:
         except Exception as e:
             logger.error(f"Failed to send MeshCore message: {e}")
             _rec("dropped", msg_id, "non_retriable_error", str(e))
+            # every row-closing call above never raises, so a reply that
+            # lands here is still open (review r1). The reason is the
+            # exception TYPE only: a message may quote the text (r2 N1).
+            self._store_dm_final(
+                reply_ctx, "send_error" if airing else "not_sent",
+                type(e).__name__)
             return False
 
     @staticmethod
@@ -443,10 +485,16 @@ class MeshCoreOutboundMixin:
         Returns:
             True if queued successfully, False otherwise.
         """
+        if reply_ctx is not None:
+            # BIC-2 MA 1b seam: the reply's row opens HERE, at acceptance;
+            # its id rides the context to every path that closes it.
+            reply_ctx = self._accept_dm_reply(reply_ctx)
         if not self._connected:
             logger.warning("Not connected to MeshCore")
+            self._store_dm_final(reply_ctx, "not_sent", "not connected")
             return False
 
+        queued = False     # past the put the reply WILL air (r4 I1)
         try:
             msg = CanonicalMessage(
                 content=message,
@@ -463,6 +511,7 @@ class MeshCoreOutboundMixin:
             if source:
                 msg.metadata['leg_source'] = source
             self._send_queue.put_nowait(msg)
+            queued = True
             # Record outbound for TUI parity — operators need to see what
             # they sent alongside what came in.
             self.record_chat_message(
@@ -474,7 +523,14 @@ class MeshCoreOutboundMixin:
             return True
         except Full:
             logger.warning("MeshCore send queue full")
+            self._store_dm_final(reply_ctx, "not_sent", "send queue full")
             return False
+        except Exception as e:
+            # accepted but never queued (r3 nit): close, then propagate. A
+            # fault AFTER the put leaves the row open — the worker closes it.
+            if not queued:
+                self._store_dm_final(reply_ctx, "not_sent", type(e).__name__)
+            raise
 
     def _note_no_slot_refusal(self, msg_id, raw_channel) -> None:
         """Witness for a queued channel row refused for want of a slot."""

@@ -42,6 +42,8 @@ def _fetcher(delivery=None, queue=None, down=False):
     def f(url):
         if down:
             raise OSError("connection refused")
+        if url.endswith("/dm_delivery"):     # BIC-2 MA 1b leg: none yet
+            return {"state": "ok", "rows": [], "counts": {}}
         return delivery if url.endswith("/delivery") else queue
     return f
 

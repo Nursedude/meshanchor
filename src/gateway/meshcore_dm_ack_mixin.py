@@ -19,7 +19,8 @@ from typing import Any, Dict, Optional
 
 from ._meshcore_ingress import warn_ingress_full
 from .canonical_message import CanonicalMessage, Protocol
-from .meshcore_dm_reply import ack_code_hex, notice_name, notice_reason
+from .meshcore_dm_reply import (MIN_DM_ACK_WINDOW_S, ack_code_hex,
+                                notice_name, notice_reason)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,34 @@ logger = logging.getLogger(__name__)
 # LoRa round trip the radio's own estimate produces; a later ACK still
 # lands as "late" from the ring.
 MAX_DM_ACK_WINDOW_S = 300.0
+
+# Where a reply context carries its on-disk row id (BIC-2 MA 1b). Set ONCE
+# at acceptance (send_text); every later path reads it to CLOSE that row —
+# one constant for the writer and every reader, hfm #5.
+DM_ROW_KEY = "_dm_row"
+
+# PendingDmAcks outcome kind → the store's outcome word. A kind missing
+# here is caught + witnessed by _store_dm_outcome (the notice still goes
+# out); pinned equal to _DM_OUTCOME_STAT's keys by test (hfm #7).
+_DM_STORE_OUTCOME = {
+    "delivered": "delivered",
+    "late": "late",
+    "no_ack_seen": "no_receipt",
+    "overwritten": "cannot_confirm",
+}
+
+
+def _ctx_names(reply_ctx: Any) -> tuple:
+    """(contact, origin) for the store; a malformed ctx reads "?"."""
+    if not isinstance(reply_ctx, dict):
+        return ("?", "?")
+    return (str(reply_ctx.get("contact", "?")),
+            str(reply_ctx.get("origin", "?")))
+
+
+def _dm_row_of(reply_ctx: Any) -> Optional[int]:
+    row = reply_ctx.get(DM_ROW_KEY) if isinstance(reply_ctx, dict) else None
+    return row if isinstance(row, int) and not isinstance(row, bool) else None
 
 
 class MeshCoreDmAckMixin:
@@ -41,12 +70,21 @@ class MeshCoreDmAckMixin:
         is witnessed by a stat and NOT watched — no ack notice will ever be
         emitted for it, which is honest: we cannot claim a delivery we
         cannot correlate. Never raises (the DM itself already succeeded).
+
+        The reply's row (opened at acceptance) is marked aired with the
+        window the watch REALLY uses, then closed by the outcome; closed
+        "unwatchable" here when there is no code or registration fails.
         """
+        settled = False          # the row is closed, or the watch owns it
+        watch_ctx = reply_ctx     # a non-mapping is register()'s to refuse
         try:
             payload = getattr(send_evt, 'payload', None)
             exp = payload.get('expected_ack') if isinstance(payload, dict) else None
             code = ack_code_hex(exp)
             if not code:
+                settled = True
+                self._store_dm_final(reply_ctx, "unwatchable",
+                                     "no expected_ack in the send result")
                 with self._stats_lock:
                     self.stats.setdefault('meshcore_dm_ack_unwatchable', 0)
                     self.stats['meshcore_dm_ack_unwatchable'] += 1
@@ -74,8 +112,20 @@ class MeshCoreDmAckMixin:
                 window_s = min((timeout_ms / 1000.0) * 3, MAX_DM_ACK_WINDOW_S)
             except OverflowError:                   # an int past float range
                 window_s = MAX_DM_ACK_WINDOW_S
-            overwritten = self._dm_acks.register(code, reply_ctx,
+            # the row stores the window the watch REALLY uses (r2 N3)
+            window_s = max(MIN_DM_ACK_WINDOW_S, window_s)
+            row = _dm_row_of(reply_ctx)
+            if row is not None:
+                self._dm_store_call("aired", row, window_s=window_s)
+            elif isinstance(reply_ctx, dict):
+                # no row from acceptance (store was down then): open one now
+                row = self._dm_store_call("open", *_ctx_names(reply_ctx),
+                                          window_s=window_s)
+                if row is not None:
+                    watch_ctx = {**reply_ctx, DM_ROW_KEY: row}
+            overwritten = self._dm_acks.register(code, watch_ctx,
                                                  timeout_s=window_s)
+            settled = True
             with self._stats_lock:
                 self.stats.setdefault('meshcore_dm_ack_watch', 0)
                 self.stats['meshcore_dm_ack_watch'] += 1
@@ -86,7 +136,78 @@ class MeshCoreDmAckMixin:
             # its radio slot (Fable r2)
             self._dm_witness_error('meshcore_dm_ack_watch_error',
                                    f"DM ack-watch registration failed: {e}")
+            if not settled:      # never left to read "unknown"
+                self._store_dm_final(watch_ctx, "unwatchable",
+                                     "watch registration failed")
             self._note_unwatched_dm_send()
+
+    # ── BIC-2 MA 1b: the on-disk row per bridged reply ──
+
+    def _accept_dm_reply(self, reply_ctx: Any) -> Any:
+        """Open the reply's row at acceptance; return the context carrying
+        its id (the ONE seam, review r2). Never raises; a store that cannot
+        open it is witnessed and the context goes on without an id."""
+        if not isinstance(reply_ctx, dict) or _dm_row_of(reply_ctx) is not None:
+            return reply_ctx
+        row = self._dm_store_call("accept", *_ctx_names(reply_ctx))
+        return {**reply_ctx, DM_ROW_KEY: row} if row is not None else reply_ctx
+
+    def _dm_store_call(self, method: str, *args: Any, **kw: Any) -> Any:
+        """Call the reply store; never raises. A missing store and a failing
+        store each leave their own counter (hfm #9). Returns None on
+        either."""
+        store = getattr(self, "_dm_store", None)
+        if store is None:
+            with self._stats_lock:
+                self.stats.setdefault('meshcore_dm_store_unavailable', 0)
+                self.stats['meshcore_dm_store_unavailable'] += 1
+            return None
+        try:
+            return getattr(store, method)(*args, **kw)
+        except Exception as e:
+            self._dm_witness_error('meshcore_dm_store_error',
+                                   f"DM delivery store {method} failed: "
+                                   f"{type(e).__name__}: {e}")
+            return None
+
+    def _store_dm_final(self, reply_ctx: Any, outcome: str,
+                        reason: str = "") -> None:
+        """Close the reply's row with an outcome known now; with no row id
+        (store down at acceptance) record one. Never raises; a context of
+        None (a plain DM, not a bridged reply) writes nothing."""
+        if reply_ctx is None:
+            return
+        row = _dm_row_of(reply_ctx)
+        if row is not None:
+            self._dm_store_call("close", row, outcome, reason=reason)
+        else:
+            self._dm_store_call("record", *_ctx_names(reply_ctx), outcome,
+                                reason=reason)
+
+    def _store_dm_outcome(self, o: Any) -> None:
+        """Close the watched reply's row with its outcome. Never raises:
+        it runs BEFORE the mesh notice, which a store fault must not cost."""
+        try:
+            row = _dm_row_of(o.ctx)
+            outcome = _DM_STORE_OUTCOME[o.kind]
+            reason = str(getattr(o, "reason", "") or "")
+            elapsed = round(float(o.elapsed_s), 3)
+        except Exception as e:
+            self._dm_witness_error('meshcore_dm_store_error',
+                                   f"DM delivery store close skipped: {e}")
+            return
+        if row is None:
+            # the store was down at accept AND air (r5 #4): record the
+            # outcome now rather than leave zero rows — and put the id back
+            # into the watch's ctx, which the late ring shares, so a late
+            # ACK overwrites THIS row instead of adding a second (r6 I1)
+            rid = self._dm_store_call("record", *_ctx_names(o.ctx), outcome,
+                                      reason=reason, elapsed_s=elapsed)
+            if isinstance(rid, int) and isinstance(o.ctx, dict):
+                o.ctx[DM_ROW_KEY] = rid
+            return
+        self._dm_store_call("close", row, outcome, elapsed_s=elapsed,
+                            reason=reason)
 
     def _note_unwatched_dm_send(self) -> None:
         """A DM without reply_ctx went out — it still takes one of the
@@ -146,6 +267,7 @@ class MeshCoreDmAckMixin:
         with self._stats_lock:
             self.stats.setdefault(stat, 0)
             self.stats[stat] += 1
+        self._store_dm_outcome(o)
         # witness line: ids + timings only — reply_ctx carries no text
         logger.info(
             f"MeshCore DM outcome {o.kind}: code={o.code[:8]} "
@@ -175,22 +297,40 @@ class MeshCoreDmAckMixin:
                     f"confirmed")
         self._emit_dm_notice(text, o.ctx)
 
-    def _notice_dm_refused(self, destination: str, err: str,
-                           reply_ctx: Optional[Dict[str, Any]]) -> None:
-        """A companion-refused DM that carries a reply_ctx must not vanish
-        silently from the originating mesh — same contract as the
-        contact-not-found branch (review C, 2026-09-23). Never raises."""
+    def _notice_dm_refused(self, destination: str, err: Any,
+                           reply_ctx: Optional[Dict[str, Any]], *,
+                           device: bool = False,
+                           word: Optional[str] = None) -> None:
+        """A companion ERROR for a DM that carries a reply_ctx must not
+        vanish silently from the originating mesh (review C, 2026-09-23).
+
+        ``device`` = the caller saw a device ERR frame
+        (``companion_device_refusal``): only then "refused … not
+        delivered". Without that evidence the send may have keyed: the row
+        reads send_error and the notice says unknown (MA 1b r3/r4). Never
+        raises."""
         if reply_ctx is None:
             return
         try:
-            self._emit_dm_notice(
-                f"✗ MeshCore companion refused the DM to "
-                f"'{notice_name(destination)}' (companion said: "
-                f"{notice_reason(err)}) — reply not delivered",
-                reply_ctx)
+            if device:
+                self._store_dm_final(reply_ctx, "refused",
+                                     word or "companion error")
+                # the TOKEN, never the free-text err (r6 P1)
+                text = (f"✗ MeshCore companion refused the DM to "
+                        f"'{notice_name(destination)}' (companion said: "
+                        f"{notice_reason(word or 'companion error')}) — "
+                        f"reply not delivered")
+            else:
+                self._store_dm_final(reply_ctx, "send_error",
+                                     word or "companion error")
+                text = (f"? MeshCore companion did not confirm the DM to "
+                        f"'{notice_name(destination)}' — unknown whether "
+                        f"the reply went out")
+            self._emit_dm_notice(text, reply_ctx)
         except Exception as e:
             self._dm_witness_error("meshcore_dm_notice_error",
-                                   f"DM refusal notice failed: {e}")
+                                   f"DM refusal notice failed: "
+                                   f"{type(e).__name__}")
 
     def _correlate_dm_ack(self, payload: Any) -> None:
         """Match an ACK event against watched DMs; emit the ✓ notice on a hit.
@@ -263,7 +403,9 @@ class MeshCoreDmAckMixin:
                 source_network=Protocol.MESHCORE.value,
                 is_broadcast=False,
             )
-            notice.metadata['dm_reply_notice'] = dict(reply_ctx)
+            notice.metadata['dm_reply_notice'] = {
+                k: v for k, v in dict(reply_ctx).items()
+                if k != DM_ROW_KEY}
             if self._message_queue is not None:
                 self._message_queue.put_nowait(notice)
             if self._message_callback:
