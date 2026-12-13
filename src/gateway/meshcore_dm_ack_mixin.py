@@ -19,7 +19,8 @@ from typing import Any, Dict, Optional
 
 from ._meshcore_ingress import warn_ingress_full
 from .canonical_message import CanonicalMessage, Protocol
-from .meshcore_contact_match import contact_fields, contact_label, ID_HEX
+from .meshcore_contact_match import contact_fields, ID_HEX
+from .meshcore_contact_notice import contact_label
 from .meshcore_dm_reply import (MIN_DM_ACK_WINDOW_S, ack_code_hex,
                                 notice_name, notice_reason)
 

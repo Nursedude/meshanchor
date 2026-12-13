@@ -1,14 +1,18 @@
-"""MeshCore contact resolution for an addressed DM — BIC-2 MA 1c.
+"""MeshCore contact resolution for an addressed DM — BYTE-IDENTICAL in
+MeshForge and MeshAnchor (``scripts/parity_check.py`` BYTE_IDENTICAL in
+MeshForge): one resolver for every ``@contact`` / DM send path in both
+repos, so the two bridges cannot address a contact two ways.
 
-The rules the operator agreed 2026-12-12 (grilling Q1–Q14, plan
-``.claude/plans/bic2_ma_1c_contact_resolution_2026_12_12.md``). ONE module
-for both consumers — the DM send path (:func:`resolve`) and the allowlist
-capture (:func:`capture_matches`) — so the two cannot drift.
+Rules the operator agreed 2026-12-12 (MeshAnchor grilling Q1–Q14, plan
+``.claude/plans/bic2_ma_1c_contact_resolution_2026_12_12.md`` in
+MeshAnchor; Q8 = the MeshForge port). Consumers: the DM send path
+(:func:`resolve`) and MeshAnchor's allowlist capture
+(:func:`capture_matches`).
 
-Why it exists: the old matcher took ``address in pk_hex`` — a substring
-anywhere in the key, no minimum, first match wins. A short or typo'd query
-could DM the wrong contact, whose radio then ACKs: a true-looking
-"delivered" for a reply the addressed person never got.
+Why it exists: the old matcher (both repos) took ``address in pk_hex`` — a
+substring anywhere in the key, no minimum, first match wins. A short or
+typo'd query could DM the wrong contact, whose radio then ACKs: a
+true-looking "delivered" for a message the addressed person never got.
 
 - hex: a PREFIX of the pubkey, case-insensitive, >= HEX_MIN chars (Q1)
 - names: NFKC + casefold + strip on both sides; emoji significant (Q2)
@@ -18,7 +22,9 @@ could DM the wrong contact, whose radio then ACKs: a true-looking
 - capture: exact name or hex prefix only — a config entry never stores a
   contact by name prefix (Q6)
 
-Pure: no I/O, no handler state.
+Pure and stdlib-only: no I/O, no handler state, no app imports. How a
+match is NAMED in a mesh notice is app-specific (MeshAnchor:
+``meshcore_contact_notice``).
 """
 from __future__ import annotations
 
@@ -28,9 +34,7 @@ from typing import Any, Iterable, NamedTuple, Optional, Tuple
 
 HEX_MIN = 6
 NAME_PREFIX_MIN = 2
-CANDIDATES_SHOWN = 3
 ID_HEX = 8
-NOTICE_NAME_MAX = 20
 
 _HEX = frozenset(string.hexdigits.lower())
 
@@ -101,12 +105,32 @@ def _distinct(found):
     return out
 
 
-def resolve(contacts: Optional[Iterable[Any]], query: Any) -> Resolution:
-    """Resolve an ``@query`` against the radio's contact list (Q3)."""
+def resolve(contacts: Optional[Iterable[Any]], query: Any, *,
+            name_prefix: bool = True) -> Resolution:
+    """Resolve an ``@query`` against the radio's contact list (Q3).
+
+    ``name_prefix=False`` is STRICT mode, for a destination that is an
+    address (MeshForge's bridged / queued / oracle DM send path) rather than
+    something a person typed and can correct after a refusal (2026-12-12
+    review): a hex query of >= HEX_MIN is a KEY address matched by key
+    prefix ONLY (a contact named like the key never wins — Fable r2); any
+    other query needs the exact name; never a name prefix. Ambiguity is
+    refused in both modes. Default mode keeps the agreed Q3 order (exact
+    name first)."""
     q = norm_name(query)
     if not contacts or not q:
         return Resolution("none", None, ())
     fields = [(c, *contact_fields(c)) for c in contacts]
+    if not name_prefix and hex_query(query) is not None:
+        # STRICT + hex: a KEY address — names are never consulted, so a
+        # contact NAMED like someone's key cannot take the DM (Fable 12-12)
+        hq = hex_query(query)
+        keyed = _distinct([f for f in fields if f[2].startswith(hq)])
+        if len(keyed) == 1:
+            return Resolution("match", keyed[0][0], _candidates(keyed))
+        if len(keyed) > 1:
+            return Resolution("ambiguous", None, _candidates(keyed))
+        return Resolution("none", None, ())
     exact = _distinct([f for f in fields if f[1] and norm_name(f[1]) == q])
     if len(exact) == 1:
         return Resolution("match", exact[0][0], _candidates(exact))
@@ -116,7 +140,7 @@ def resolve(contacts: Optional[Iterable[Any]], query: Any) -> Resolution:
     pool = []
     for f in fields:
         _c, name, pk = f
-        by_name = (len(q) >= NAME_PREFIX_MIN and name
+        by_name = (name_prefix and len(q) >= NAME_PREFIX_MIN and name
                    and norm_name(name).startswith(q))
         by_hex = hq is not None and pk.startswith(hq)
         if by_name or by_hex:
@@ -141,36 +165,3 @@ def capture_matches(contact: Any, entry: Any) -> bool:
         return True
     hq = hex_query(entry)
     return bool(hq and pk.startswith(hq))
-
-
-def _printable(value: Any, limit: int) -> str:
-    s = "".join(ch if ch.isprintable() else "?" for ch in str(value))
-    return s[:limit]
-
-
-def contact_label(name: Any, pk8: Any) -> str:
-    """How a resolved contact is named in a mesh notice (Q11): ``"Name"
-    (8hex)``. A name containing "ack" is withheld (operator 12-11); the hex
-    id is never withheld — hex cannot spell "ack"."""
-    from gateway.meshcore_dm_reply import NAME_WITHHELD, notice_name
-    pk = _printable(pk8 or "", ID_HEX)
-    nm = _printable(name or "", NOTICE_NAME_MAX)
-    if not nm:
-        return f"({pk})"
-    shown = notice_name(nm)
-    if shown == NAME_WITHHELD:
-        return f"{NAME_WITHHELD} ({pk})"
-    return f'"{shown}" ({pk})'
-
-
-def ambiguous_notice(query: Any, res: Resolution) -> str:
-    """The refusal the sender sees (Q4/Q12): count, up to CANDIDATES_SHOWN
-    candidates in sorted order, and how many more."""
-    from gateway.meshcore_dm_reply import notice_name
-    n = len(res.candidates)
-    shown = ", ".join(contact_label(c.name, c.pk8)
-                      for c in res.candidates[:CANDIDATES_SHOWN])
-    more = f" (+{n - CANDIDATES_SHOWN} more)" if n > CANDIDATES_SHOWN else ""
-    q = notice_name(_printable(query, NOTICE_NAME_MAX))
-    return (f"✗ '@{q}' matches {n} MeshCore contacts — reply not sent: "
-            f"{shown}{more}")

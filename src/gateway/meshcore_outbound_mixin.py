@@ -26,8 +26,8 @@ from utils.boundary_timing import timed_boundary
 from utils.tx_guard import TransmitBlocked
 
 from .canonical_message import CanonicalMessage, Protocol
-from .meshcore_contact_match import (HEX_MIN, ambiguous_notice,
-                                     is_short_hex, resolve)
+from .meshcore_contact_match import HEX_MIN, is_short_hex, resolve
+from .meshcore_contact_notice import ambiguous_notice
 from .meshcore_dm_reply import (companion_device_refusal, companion_error,
                                 companion_reason_word, notice_name)
 from .meshcore_simulator import MeshCoreSimulator

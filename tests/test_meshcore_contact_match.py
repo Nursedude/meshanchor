@@ -1,6 +1,8 @@
-"""BIC-2 MA 1c — `@name` contact resolution rules (operator grilling 12-12, Q1–Q14).
+"""MeshCore contact resolution rules — BYTE-IDENTICAL in MeshForge and
+MeshAnchor (parity_check BYTE_IDENTICAL), like the module it pins.
 
-Plan: .claude/plans/bic2_ma_1c_contact_resolution_2026_12_12.md. The old
+Operator grilling 12-12 Q1–Q14 (MeshAnchor plan
+.claude/plans/bic2_ma_1c_contact_resolution_2026_12_12.md). The old
 matcher took ``address in pk_hex`` — a substring anywhere in the key, first
 match wins — so a short query could DM the wrong person and read "delivered".
 """
@@ -9,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.meshcore_contact_match import (
-    CANDIDATES_SHOWN, HEX_MIN, ID_HEX, NAME_PREFIX_MIN, ambiguous_notice,
-    capture_matches, contact_fields, contact_label, resolve)
+    HEX_MIN, ID_HEX, NAME_PREFIX_MIN,
+    capture_matches, contact_fields, resolve)
 
 P4 = {"public_key": bytes.fromhex("7eb0fa28" + "11" * 28), "adv_name": "meshanchor p4"}
 BASE = {"public_key": bytes.fromhex("aabbccdd" + "22" * 28), "adv_name": "Base Uno"}
@@ -23,7 +25,7 @@ def _pk(c):
 
 class TestConstantsAreTheAgreedOnes:
     def test_constants(self):
-        assert (HEX_MIN, NAME_PREFIX_MIN, CANDIDATES_SHOWN, ID_HEX) == (6, 2, 3, 8)
+        assert (HEX_MIN, NAME_PREFIX_MIN, ID_HEX) == (6, 2, 8)
 
 
 class TestContactFields:
@@ -161,41 +163,6 @@ class TestQ6CaptureIsStrict:
         assert not capture_matches({"public_key": b"", "adv_name": ""}, "")
 
 
-class TestQ4Q11Notices:
-    def test_label_names_and_ids(self):
-        assert contact_label("Base Uno", "aabbccdd") == '"Base Uno" (aabbccdd)'
-
-    def test_label_withholds_an_ack_name_keeps_the_id(self):
-        assert contact_label("Jack", "aabbccdd") == "(name withheld) (aabbccdd)"
-
-    def test_label_with_no_name_is_the_id(self):
-        assert contact_label("", "aabbccdd") == "(aabbccdd)"
-
-    def test_ambiguous_notice_lists_three_and_counts_the_rest(self):
-        cs = [{"public_key": bytes.fromhex(f"{i:02x}" * 4 + "00" * 28),
-               "adv_name": f"base{i}"} for i in range(1, 6)]
-        r = resolve(cs, "base")
-        text = ambiguous_notice("base", r)
-        assert text.startswith("✗ '@base' matches 5 MeshCore contacts — reply not sent: ")
-        assert '"base1" (01010101)' in text and '"base3" (03030303)' in text
-        assert "base4" not in text and "(+2 more)" in text
-        assert "ack" not in text.casefold()
-
-    def test_ambiguous_notice_withholds_ack_names_and_query(self):
-        a = {"public_key": bytes.fromhex("11" * 4 + "00" * 28), "adv_name": "Jack1"}
-        b = {"public_key": bytes.fromhex("22" * 4 + "00" * 28), "adv_name": "Jack2"}
-        text = ambiguous_notice("jack", resolve([a, b], "jack"))
-        assert "ack" not in text.casefold()
-        assert "11111111" in text and "22222222" in text
-
-    def test_candidate_names_are_printable_and_capped(self):
-        a = {"public_key": bytes.fromhex("11" * 4 + "00" * 28), "adv_name": "ab\x1b[2J" + "z" * 40}
-        b = {"public_key": bytes.fromhex("22" * 4 + "00" * 28), "adv_name": "ab2"}
-        text = ambiguous_notice("ab", resolve([a, b], "ab"))
-        assert "\x1b" not in text and "z" * 21 not in text
-
-
-
 class TestShortHexHint:
     @pytest.mark.parametrize("q,hint", [("7eb0", True), ("7EB0f", True),
                                         ("a", True), ("7eb0fa", False),
@@ -203,3 +170,67 @@ class TestShortHexHint:
     def test_short_hex(self, q, hint):
         from gateway.meshcore_contact_match import is_short_hex
         assert is_short_hex(q) is hint
+
+
+class TestStrictModeNoNamePrefix:
+    """``name_prefix=False`` (MeshForge's send path, 2026-12-12 review): a
+    bridged/queued destination is an ADDRESS, not something a person typed
+    and can correct — exact name or key prefix only; still never a guess."""
+
+    def test_a_name_prefix_does_not_match(self):
+        assert resolve([BASE, BASE2], "basec", name_prefix=False).kind == "none"
+        assert resolve([BASE2], "base", name_prefix=False).kind == "none"
+
+    def test_exact_name_and_key_prefix_still_match(self):
+        assert resolve([BASE, BASE2], "BASECAMP",
+                       name_prefix=False).contact is BASE2
+        assert resolve([P4, BASE], "7eb0fa", name_prefix=False).contact is P4
+
+    def test_a_key_prefix_shared_by_two_is_still_ambiguous(self):
+        a = {"public_key": bytes.fromhex("abcdef01" + "00" * 28), "adv_name": "a"}
+        b = {"public_key": bytes.fromhex("abcdef02" + "00" * 28), "adv_name": "b"}
+        assert resolve([a, b], "abcdef", name_prefix=False).kind == "ambiguous"
+
+    def test_the_default_keeps_name_prefixes(self):
+        assert resolve([BASE2], "basec").contact is BASE2
+
+
+class TestStrictModeHexIsAKeyAddress:
+    """Fable 12-12 (MF port r2): in STRICT mode a hex query of >= HEX_MIN is
+    a KEY address — a contact whose NAME is that hex (a squatter, or an
+    honest 'c0ffee…' name) must never take the DM. Default mode keeps the
+    agreed Q3 order (exact name first) — operator decision P1 stays open."""
+
+    VICTIM = {"public_key": bytes.fromhex("aabbccddeeff" + "00" * 26),
+              "adv_name": "victim"}
+    SQUAT = {"public_key": bytes.fromhex("1234567890ab" + "00" * 26),
+             "adv_name": "aabbccddeeff"}
+
+    @pytest.mark.parametrize("order", [0, 1])
+    def test_a_name_squatting_a_key_never_wins(self, order):
+        cs = [self.VICTIM, self.SQUAT][::(1 if order else -1)]
+        r = resolve(cs, "aabbccddeeff", name_prefix=False)
+        assert r.kind == "match" and r.contact is self.VICTIM
+
+    def test_a_squat_with_no_key_match_is_none_not_the_squatter(self):
+        assert resolve([self.SQUAT], "aabbccddeeff",
+                       name_prefix=False).kind == "none"
+
+    def test_the_full_64_hex_key_as_a_name_never_wins(self):
+        full = bytes(self.VICTIM["public_key"]).hex()
+        squat = {"public_key": bytes.fromhex("99" * 32), "adv_name": full}
+        r = resolve([squat, self.VICTIM], full, name_prefix=False)
+        assert r.contact is self.VICTIM
+
+    def test_a_non_hex_query_still_needs_the_exact_name(self):
+        assert resolve([self.VICTIM], "VICTIM",
+                       name_prefix=False).contact is self.VICTIM
+
+    def test_default_mode_keeps_the_agreed_q3_order(self):
+        # exact name first — operator decision P1 (MeshAnchor 1c row) open
+        r = resolve([self.VICTIM, self.SQUAT], "aabbccddeeff")
+        assert r.contact is self.SQUAT
+
+    def test_one_contact_listed_twice_under_an_exact_name_is_one(self):
+        r = resolve([self.VICTIM, dict(self.VICTIM)], "victim")
+        assert r.kind == "match"

@@ -73,3 +73,5 @@ Fable nits N1 first (MA review_provenance 12-12 1c row).
   field key is a human-client field (`CLIENT_FIELD_KEYS`, read from LXMF.py) AND no other relay
   signal fires; any string key, embedded LXMs, group/event/RNR/custom keys, a bridge-authored
   title, or unreadable fields → relayed (held). Ingress carries field KEYS only, never values.
+- **D1 RULED (operator 12-12, verbatim: "leave D1 as is"):** Meshtastic-origin @-requests keep their
+  Mesh→RNS chatter leg; Q1 consumption stays at the RNS ingress only.
