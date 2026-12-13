@@ -252,12 +252,15 @@ class _Host(MeshCoreBridgeMixin):
 
 
 def _msg(content, source_network="rns", source_address="627fabcd"):
+    # RNS ingress always marks verification (_on_lxmf_receive); since 1d Q7
+    # an unmarked RNS @-request is refused, so these routing pins carry it
     return SimpleNamespace(
         source_network=source_network,
         source_address=source_address,
         content=content,
         is_broadcast=True,
-        metadata={},
+        metadata=({"source_verified": True} if source_network == "rns"
+                  else {}),
         via_internet=False,
     )
 
@@ -271,7 +274,11 @@ class TestMixinDmReplyRouting:
         args, kwargs = h._meshcore_handler.send_text.call_args
         assert args[1] == "CME1"                      # DM destination
         assert args[0] == "[RNS:!abc123] copy that"   # origin carried, tags gone
-        assert kwargs["reply_ctx"] == {"contact": "CME1", "origin": "!abc123"}
+        assert kwargs["reply_ctx"] == {
+            "contact": "CME1", "origin": "!abc123",
+            # 1d: who asked — relayed by a gateway (Meshtastic sender tag)
+            "requester": {"leg": "rns", "lxmf": "627fabcd", "relayed": True,
+                          "via": "meshtastic"}}
         assert h.stats.get('meshcore_dm_reply_tx') == 1
 
     def test_non_reply_still_goes_to_channel(self):

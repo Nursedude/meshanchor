@@ -121,6 +121,14 @@ OUTCOMES = frozenset({
 
 STATUSES = OUTCOMES | {"queued", "waiting", "unknown"}
 
+#: The notice leg (1d Q5/Q6): what became of the outcome notice to the
+#: requester. ``sent`` until the LXMF receipt says ``delivered`` / ``failed``;
+#: ``undeliverable`` = no private path (identity unknown past the bound);
+#: ``held`` = a relayed-mesh requester we have no private path to yet.
+#: NULL = not recorded (a pre-1d row, or no notice yet) — never a state.
+NOTICE_STATES = frozenset({"sent", "delivered", "failed", "undeliverable",
+                           "held"})
+
 WRITER_KEY = "writer_started_ts"
 
 _SCHEMA = (
@@ -136,7 +144,9 @@ _SCHEMA = (
     " elapsed_s REAL,"
     " ts_outcome REAL,"
     " resolved_name TEXT,"
-    " resolved_pk TEXT"
+    " resolved_pk TEXT,"
+    " notice TEXT,"
+    " notice_reason TEXT"
     ")",
     "CREATE TABLE IF NOT EXISTS dm_meta ("
     " key TEXT PRIMARY KEY, value REAL NOT NULL)",
@@ -159,6 +169,8 @@ def printable(value: Any, limit: int) -> str:
 _ADDED_COLUMNS = (
     ("resolved_name", "TEXT"),      # NULL on old rows = not recorded
     ("resolved_pk", "TEXT"),
+    ("notice", "TEXT"),             # 1d: NULL = not recorded
+    ("notice_reason", "TEXT"),
 )
 
 _PK8 = re.compile(r"[0-9a-f]{1,8}")
@@ -279,6 +291,15 @@ class DmDeliveryStore:
                             elapsed_s=elapsed_s, resolved_name=resolved_name,
                             resolved_pk=resolved_pk)
 
+    def notice(self, row_id: int, state: str, *, reason: str = "") -> None:
+        """Set (or overwrite: sent → delivered/failed) the notice leg of a
+        row (1d Q6). An unknown state raises ValueError; a row that is not
+        there raises LookupError."""
+        if state not in NOTICE_STATES:
+            raise ValueError(f"unknown DM notice state {state!r}")
+        self._update(row_id, "notice=?, notice_reason=?",
+                     (state, reason_word(reason)))
+
     def _insert(self, contact: str, origin: str, ts_aired: Optional[float],
                 window_s: Optional[float], outcome: Optional[str],
                 reason: str, ts: Optional[float],
@@ -342,17 +363,24 @@ class DmDeliveryStore:
         with self._read_conn() as conn:
             # a pre-1c table (the writer not yet restarted) reads None:
             # "not recorded", never "" ("resolved to nobody")
+            have = _columns(conn)
             resolved = ("resolved_name, resolved_pk"
-                        if {"resolved_name", "resolved_pk"} <= _columns(conn)
+                        if {"resolved_name", "resolved_pk"} <= have
                         else "NULL, NULL")
+            # a pre-1d table reads None: the notice was not recorded
+            notice = ("notice, notice_reason"
+                      if {"notice", "notice_reason"} <= have
+                      else "NULL, NULL")
             rows = conn.execute(
                 "SELECT id, ts_accepted, ts_aired, contact, origin, window_s,"
-                f" outcome, reason, elapsed_s, ts_outcome, {resolved} "
+                f" outcome, reason, elapsed_s, ts_outcome, {resolved},"
+                f" {notice} "
                 "FROM dm_outcomes ORDER BY id DESC LIMIT ?",
                 (int(limit),)).fetchall()
         out = []
         for (rid, ts_acc, ts_aired, contact, origin, window_s, outcome,
-             reason, elapsed_s, ts_outcome, r_name, r_pk) in rows:
+             reason, elapsed_s, ts_outcome, r_name, r_pk, n_state,
+             n_reason) in rows:
             out.append({
                 "id": rid, "ts_accepted": ts_acc, "ts_aired": ts_aired,
                 "contact": contact, "origin": origin, "window_s": window_s,
@@ -361,6 +389,7 @@ class DmDeliveryStore:
                 "reason": reason, "elapsed_s": elapsed_s,
                 "ts_outcome": ts_outcome,
                 "resolved_name": r_name, "resolved_pk": r_pk,
+                "notice": n_state, "notice_reason": n_reason,
             })
         return out
 

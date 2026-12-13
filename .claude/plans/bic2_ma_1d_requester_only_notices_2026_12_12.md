@@ -49,3 +49,27 @@ Process: red tests → code-review medium → Fable by RUNNING until clean → f
 SHA → deploy (standing go 11-27 for MA units) → END (operator go per TX).
 Order after 1d: MF port of the 1c resolver (`meshforge src/gateway/meshcore_handler.py:1190`), then 1c
 Fable nits N1 first (MA review_provenance 12-12 1c row).
+
+## Build notes (12-12 build session)
+
+- **Q1 scope = the RNS ingress only** (as the builder note above). Review r1 #2 widened it to
+  Mesh→RNS; Fable r2 D1 showed that consumes by "@token text" SHAPE — every Meshtastic channel
+  @-mention (bot replies included), contact or not, silently leaves the RNS side. Reverted.
+  **Operator decision owed (D1):** should a Meshtastic-origin @-request also be kept off the
+  static LXMF destinations — and if so, by shape, or only once it resolves to a MeshCore contact?
+- **Relayed fails closed (Fable r2 I1):** any of — a parsed sender tag, ANY leading wire tag, MF's
+  `meshforge_source_network` field ≠ rns, an LXMF title `… via <mesh>`, or a configured bridge
+  identity (reemit sources, default LXMF destinations) → notice `held`. MF's relay sends a CLEAN
+  body (origin in title + fields), so a body-tag test alone sent the notice to the gateway.
+- Supervisor-handler boxes (no reply-DM support): an @-request is NOT consumed (Fable r2 I3).
+- **Fable r3 I1:** the default LXMF destinations are RECIPIENTS, not bridges — the box's own
+  NomadNet inbox is expected among them (gateway preflight). Only `meshtastic_reemit.source_identities`
+  count as bridge identities. Relay classification is ONE pure function, `requester_relay`
+  (`dm_notice_router.py`), with a table test; a hold names Meshtastic only when that is KNOWN
+  (else "no private path to a relayed requester yet").
+- **Fable r4 I1 — flipped to an ALLOWLIST.** Rounds r2/r3/r4 each found a relay shape the detector
+  missed (body tag → MF clean-body relay → default-destination net → MF *peer* relay with
+  `meshforge_relayed_by` fields and no "via" title). A requester is DIRECT only when every LXMF
+  field key is a human-client field (`CLIENT_FIELD_KEYS`, read from LXMF.py) AND no other relay
+  signal fires; any string key, embedded LXMs, group/event/RNR/custom keys, a bridge-authored
+  title, or unreadable fields → relayed (held). Ingress carries field KEYS only, never values.

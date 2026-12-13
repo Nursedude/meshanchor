@@ -870,37 +870,19 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                 # Process Meshtastic → RNS queue
                 try:
                     msg = self._mesh_to_rns_queue.get(timeout=0.1)
-                    rns_state = self.health.get_subsystem_state("rns")
-                    if rns_state in (SubsystemState.DISCONNECTED, SubsystemState.DISABLED):
-                        self._m2r_rns_down(msg)  # queue for later delivery
-                    else:
-                        self._process_mesh_to_rns(msg)
-                    # Also route Meshtastic → MeshCore if handler active
-                    self._fan_out_to_meshcore(msg)
+                    self._dispatch_mesh_dequeued(msg)
                 except Empty:
                     pass
 
                 # Process RNS → Meshtastic queue
                 try:
                     msg = self._rns_to_mesh_queue.get(timeout=0.1)
-                    # ONE predicate for every Meshtastic gate. This used to
-                    # read the subsystem state directly, which is DISABLED by
-                    # design on a radio-less gateway — so this branch ran on
-                    # EVERY message and _process_rns_to_mesh (the only path to
-                    # the egress) never executed. See
-                    # BridgeSendMixin.meshtastic_path_available.
-                    if not self.meshtastic_path_available():
-                        # Meshtastic is down — queue for later delivery
-                        requeued = self._requeue_failed_message(msg, "meshtastic")
-                        if requeued:
-                            self.health.record_message_queued_degraded()
-                            logger.debug("RNS→Mesh: Meshtastic subsystem down, message queued")
-                    else:
-                        self._process_rns_to_mesh(msg)
-                    # Also route RNS → MeshCore if handler active
-                    self._fan_out_to_meshcore(msg)
+                    self._dispatch_rns_dequeued(msg)
                 except Empty:
                     pass
+
+                # 1d: reply notices waiting for a path to their requester
+                self._drain_dm_notices()
 
                 # Process MeshCore → Bridge queue (route to Meshtastic and/or RNS)
                 try:
@@ -914,60 +896,7 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                     msg = self._bridge_to_meshcore_queue.get_nowait()
                     mc_state = self.health.get_subsystem_state("meshcore")
                     if mc_state in (SubsystemState.DISCONNECTED, SubsystemState.DISABLED):
-                        # MeshCore is down — requeue for retry. Apply the
-                        # SAME channel resolver as the healthy path
-                        # (`_process_bridge_to_meshcore` → `_resolve_bridge_target_channel`)
-                        # BEFORE persisting the message. Without this,
-                        # `_requeue_failed_message` lifts the SOURCE
-                        # protocol's `metadata.channel` into the payload,
-                        # and the replay (`meshcore_handler.queue_send`
-                        # → `_process_outbound`) sends to that slot —
-                        # re-introducing the Issue #37 leak shape via
-                        # the disconnect-window path (live-confirmed
-                        # 2026-05-20 before this fix). Drop with the
-                        # same counter the healthy-path uses so
-                        # operators can monitor both paths from one
-                        # signal on `/api/stats`.
-                        target_channel = self._resolve_bridge_target_channel(msg)
-                        if private_to_channel(msg, getattr(
-                                getattr(self.config, 'meshcore', None),
-                                'dm_replies_enabled', True)):
-                            # Replay is a CHANNEL send — a DM or "@contact"
-                            # reply persisted here would publish it (F2).
-                            with self._stats_lock:
-                                self.stats.setdefault(
-                                    'meshcore_bridge_private_drop', 0)
-                                self.stats['meshcore_bridge_private_drop'] += 1
-                            logger.warning(
-                                "Bridge →MC (replay): refusing a PRIVATE "
-                                "message while MeshCore is down — replay "
-                                "would send it on a channel; not queued")
-                            self.health.record_message_failed(
-                                "mesh_to_meshcore", requeued=False,
-                            )
-                        elif target_channel < 0:
-                            self._note_bridge_slot_drop(msg)
-                            logger.warning(
-                                "Bridge →MC (replay): no valid channel "
-                                "(config.meshcore.bridge_target_channel unset "
-                                "or not 0..255); "
-                                "dropping rather than letting the replay path "
-                                "leak to slot 0 (Public)."
-                            )
-                            self.health.record_message_failed(
-                                "mesh_to_meshcore", requeued=False,
-                            )
-                        else:
-                            requeued = self._requeue_failed_message(
-                                msg, "meshcore",
-                                channel_override=target_channel,
-                            )
-                            if requeued:
-                                self.health.record_message_queued_degraded()
-                                logger.debug(
-                                    "→MeshCore: subsystem down, "
-                                    f"queued for replay on ch{target_channel}"
-                                )
+                        self._bridge_to_meshcore_down(msg)
                     else:
                         self._process_bridge_to_meshcore(msg)
                 except Empty:
@@ -986,6 +915,106 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
             except Exception as e:
                 logger.error(f"Bridge loop error: {e}")
                 self._stop_event.wait(1)
+
+    def _dispatch_mesh_dequeued(self, msg) -> None:
+        """One message off the Mesh→RNS queue: the RNS leg, then the
+        MeshCore fan-out.
+
+        1d Q1 is NOT applied here (spec scope: the RNS ingress). Consuming
+        by "@token text" SHAPE would silently take every Meshtastic channel
+        @-mention (bot replies included) off the RNS side, contact or not
+        (Fable r2 D1) — an operator decision, recorded in the 1d plan."""
+        rns_state = self.health.get_subsystem_state("rns")
+        if rns_state in (SubsystemState.DISCONNECTED, SubsystemState.DISABLED):
+            self._m2r_rns_down(msg)  # queue for later delivery
+        else:
+            self._process_mesh_to_rns(msg)
+        # Also route Meshtastic → MeshCore if handler active
+        self._fan_out_to_meshcore(msg)
+
+    def _bridge_to_meshcore_down(self, msg) -> None:
+        """MeshCore is down — requeue for retry. Apply the SAME channel
+        resolver as the healthy path (`_process_bridge_to_meshcore` →
+        `_resolve_bridge_target_channel`) BEFORE persisting the message.
+        Without this, `_requeue_failed_message` lifts the SOURCE protocol's
+        `metadata.channel` into the payload, and the replay
+        (`meshcore_handler.queue_send` → `_process_outbound`) sends to that
+        slot — re-introducing the Issue #37 leak shape via the
+        disconnect-window path (live-confirmed 2026-05-20 before this fix).
+        Drop with the same counter the healthy-path uses so operators can
+        monitor both paths from one signal on `/api/stats`."""
+        target_channel = self._resolve_bridge_target_channel(msg)
+        if private_to_channel(msg, getattr(
+                getattr(self.config, 'meshcore', None),
+                'dm_replies_enabled', True)):
+            # Replay is a CHANNEL send — a DM or "@contact"
+            # reply persisted here would publish it (F2).
+            with self._stats_lock:
+                self.stats.setdefault('meshcore_bridge_private_drop', 0)
+                self.stats['meshcore_bridge_private_drop'] += 1
+            logger.warning(
+                "Bridge →MC (replay): refusing a PRIVATE "
+                "message while MeshCore is down — replay "
+                "would send it on a channel; not queued")
+            self.health.record_message_failed(
+                "mesh_to_meshcore", requeued=False,
+            )
+            # 1d (review r1 #1): a consumed @-request leaves its row
+            self._witness_dm_not_sent(msg, "meshcore down")
+        elif target_channel < 0:
+            self._note_bridge_slot_drop(msg)
+            logger.warning(
+                "Bridge →MC (replay): no valid channel "
+                "(config.meshcore.bridge_target_channel unset "
+                "or not 0..255); "
+                "dropping rather than letting the replay path "
+                "leak to slot 0 (Public)."
+            )
+            self.health.record_message_failed(
+                "mesh_to_meshcore", requeued=False,
+            )
+        else:
+            requeued = self._requeue_failed_message(
+                msg, "meshcore",
+                channel_override=target_channel,
+            )
+            if requeued:
+                self.health.record_message_queued_degraded()
+                logger.debug(
+                    "→MeshCore: subsystem down, "
+                    f"queued for replay on ch{target_channel}"
+                )
+
+    def _dispatch_rns_dequeued(self, msg) -> None:
+        """One message off the RNS→Mesh queue: the Meshtastic leg, then the
+        MeshCore fan-out.
+
+        1d Q1: an "@contact" request that routes as a MeshCore DM (or its Q7
+        refusal) is CONSUMED by the DM leg — never also bridged as
+        ``[RNS:…] @…`` chatter onto the Meshtastic channel (the 1c drill
+        aired every request on moc's public channel this way)."""
+        if self._consumed_by_dm_leg(msg):
+            with self._stats_lock:
+                self.stats['rns_to_mesh_dm_consumed'] = (
+                    self.stats.get('rns_to_mesh_dm_consumed', 0) + 1)
+            logger.debug("RNS→Mesh: @-request left to the MeshCore DM leg "
+                         "(not bridged as chatter)")
+        # ONE predicate for every Meshtastic gate. This used to
+        # read the subsystem state directly, which is DISABLED by
+        # design on a radio-less gateway — so this branch ran on
+        # EVERY message and _process_rns_to_mesh (the only path to
+        # the egress) never executed. See
+        # BridgeSendMixin.meshtastic_path_available.
+        elif not self.meshtastic_path_available():
+            # Meshtastic is down — queue for later delivery
+            requeued = self._requeue_failed_message(msg, "meshtastic")
+            if requeued:
+                self.health.record_message_queued_degraded()
+                logger.debug("RNS→Mesh: Meshtastic subsystem down, message queued")
+        else:
+            self._process_rns_to_mesh(msg)
+        # Also route RNS → MeshCore if handler active
+        self._fan_out_to_meshcore(msg)
 
     # _sync_subsystem_states provided by BridgeHealthMixin;
     # _drain_persistent_queue provided by BridgeSendMixin.

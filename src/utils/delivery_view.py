@@ -331,6 +331,17 @@ _DM_WORDS = {
                      "or restarted before it closed?)"),
 }
 
+#: 1d Q5: the notice leg — what became of the outcome notice to the
+#: requester. Pinned equal to gateway.dm_delivery.NOTICE_STATES (hfm #7).
+#: None = not recorded (a pre-1d row): nothing shown, never a state.
+_DM_NOTICE_WORDS = {
+    "sent": "notice sent to the requester, no receipt yet",
+    "delivered": "notice delivered to the requester",
+    "failed": "notice to the requester failed",
+    "undeliverable": "notice undeliverable",
+    "held": "notice held",
+}
+
 #: statuses whose stored reason is shown (a companion word or an exception
 #: type — never message text)
 _DM_SHOW_REASON = frozenset({"refused", "not_sent", "send_error"})
@@ -409,11 +420,22 @@ def dm_reply_leg(now: float, organ: str, fetcher=None) -> Leg:
             nm = printable(rname, 20) if isinstance(rname, str) else ""
             pk = printable(rpk, 8) if isinstance(rpk, str) and rpk else "?"
             reached = f' → "{nm}" ({pk})' if nm else f" → ({pk})"
+        notice = ""
+        n_state = r.get("notice")
+        if isinstance(n_state, str):
+            nst = printable(n_state, 20)
+            n_words = _DM_NOTICE_WORDS.get(
+                nst, f"notice {nst!r} not understood")
+            n_why = r.get("notice_reason")
+            notice = f" · {n_words}" + (
+                f" ({printable(n_why, min(60, REASON_MAX))})"
+                if isinstance(n_why, str) and n_why else "")
         leg.lines.append(
             f"{_when(_num(r.get('ts_accepted')))} {mark} "
             f"{printable(r.get('contact') or '?', 20)}{reached} ← "
             f"{printable(r.get('origin') or '?', 20)}: {words}{took}"
-            + (f" ({printable(reason, min(60, REASON_MAX))})" if reason else ""))
+            + (f" ({printable(reason, min(60, REASON_MAX))})" if reason else "")
+            + notice)
     if len(rows) > DM_ROWS_SHOWN:
         leg.lines.append(f"  … {len(rows) - DM_ROWS_SHOWN} older not listed")
     return leg

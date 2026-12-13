@@ -234,6 +234,23 @@ class MeshCoreDmAckMixin:
             self._dm_store_call("record", *_ctx_names(reply_ctx), outcome,
                                 reason=reason, **_ctx_resolved(reply_ctx))
 
+    def record_dm_refusal(self, reply_ctx: Any, outcome: str,
+                          reason: str) -> None:
+        """A reply the BRIDGE refused before any TX (1d Q7: unverified
+        sender): one closed row, no notice. Never raises."""
+        self._store_dm_final(reply_ctx, outcome, reason)
+
+    def note_dm_notice(self, row: Any, state: str, reason: str = "") -> None:
+        """The notice leg's state onto the reply's row (1d Q5/Q6). A notice
+        with no row (store down at acceptance) is witnessed, not written.
+        Never raises."""
+        if not isinstance(row, int) or isinstance(row, bool):
+            with self._stats_lock:
+                self.stats.setdefault('meshcore_dm_notice_unrecorded', 0)
+                self.stats['meshcore_dm_notice_unrecorded'] += 1
+            return
+        self._dm_store_call("notice", row, state, reason=reason)
+
     def _store_dm_outcome(self, o: Any) -> None:
         """Close the watched reply's row with its outcome. Never raises:
         it runs BEFORE the mesh notice, which a store fault must not cost."""
@@ -427,12 +444,14 @@ class MeshCoreDmAckMixin:
     def _emit_dm_notice(self, text: str, reply_ctx: Dict[str, Any]) -> None:
         """Feed a directed-DM outcome back to the originating mesh.
 
-        Injected into the MeshCore→bridge queue with source_address 'reply',
-        so _process_meshcore_to_bridge prefixes it '[MC:reply] ' and fans it
-        out to Meshtastic + RNS exactly like any MeshCore-origin traffic.
-        The '[MC:' marker doubles as the split-horizon guard: the notice can
-        never be re-injected onto MeshCore. A full queue leaves a stat
-        witness — the notice is best-effort, the DM itself already stands.
+        Injected into the MeshCore→bridge queue with source_address 'reply'.
+        Since 1d the bridge does NOT fan it out: _process_meshcore_to_bridge
+        hands any message carrying ``dm_reply_notice`` to the notice router
+        (``dm_notice_router``), which sends '[MC:reply] …' as a direct LXMF
+        to the requester ONLY, or records it held / undeliverable on the
+        row (``dm_notice_row``). The '[MC:' marker still doubles as the
+        split-horizon guard. A full queue leaves a stat witness — the notice
+        is best-effort, the DM itself already stands.
 
         The label must NOT contain 'ack': mesh-side auto-responders trigger
         on it, and the notice then feeds the responder it reports on —
@@ -459,6 +478,9 @@ class MeshCoreDmAckMixin:
             notice.metadata['dm_reply_notice'] = {
                 k: v for k, v in dict(reply_ctx).items()
                 if not str(k).startswith(_INTERNAL_PREFIX)}
+            # 1d: the bridge's notice router records the notice leg on THIS
+            # row — carried beside the ctx, never inside it
+            notice.metadata['dm_notice_row'] = _dm_row_of(reply_ctx)
             if self._message_queue is not None:
                 self._message_queue.put_nowait(notice)
             if self._message_callback:

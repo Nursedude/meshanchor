@@ -58,6 +58,38 @@ def default_ma_ledger_path() -> Path:
 
 
 
+def _lxmf_source_network(message) -> object:
+    """MeshForge's relay field (``fields["meshforge_source_network"]``), or
+    None. Never raises: an odd ``fields`` is "not marked", and the DM leg's
+    other relay signals still apply."""
+    try:
+        fields = getattr(message, "fields", None)
+        if isinstance(fields, dict):
+            v = fields.get("meshforge_source_network")
+            if isinstance(v, bytes):
+                v = v.decode("utf-8", errors="replace")
+            return v if isinstance(v, str) else None
+    except Exception:  # noqa: BLE001 — not marked
+        pass
+    return None
+
+
+def _lxmf_field_keys(message) -> object:
+    """The LXMF field KEYS (never values — they can carry content): ``()``
+    for no fields, a tuple of keys for a dict, None when ``fields`` is
+    present but unreadable (the DM leg then fails closed: relayed). Never
+    raises (Fable r4 I1: the allowlist reads these)."""
+    try:
+        fields = getattr(message, "fields", None)
+        if fields is None or fields == {}:
+            return ()
+        if isinstance(fields, dict):
+            return tuple(fields.keys())
+    except Exception:  # noqa: BLE001 — unreadable
+        pass
+    return None
+
+
 class BridgeRnsEventsMixin:
     """Mixin: _on_lxmf_receive / _on_rns_announce for RNSMeshtasticBridge."""
 
@@ -145,6 +177,12 @@ class BridgeRnsEventsMixin:
                 metadata={
                     'lxmf_stamp': message.stamp,
                     'source_verified': verified,
+                    # 1d (Fable r2 I1): a bridge gateway's relay marks its
+                    # origin here and in the title, not in the body — the
+                    # DM leg must see it to hold the notice (Q4)
+                    'lxmf_title': title_str,
+                    'lxmf_source_network': _lxmf_source_network(message),
+                    'lxmf_field_keys': _lxmf_field_keys(message),
                 }
             )
 

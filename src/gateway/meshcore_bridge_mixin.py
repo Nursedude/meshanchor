@@ -18,6 +18,7 @@ from typing import Optional
 
 from .base_handler import is_already_bridged
 from .bridge_health import SubsystemState, MessageOrigin
+from .dm_notice_router import DmNoticeRouterMixin, requester_relay
 from .meshcore_dm_reply import (
     DirectedReply,
     RecentTextDedup,
@@ -129,7 +130,7 @@ def _split_meshcore_channel_header(content: str):
     return channel, sender, body
 
 
-class MeshCoreBridgeMixin:
+class MeshCoreBridgeMixin(DmNoticeRouterMixin):
     """Mixin providing MeshCore-specific bridge processing methods.
 
     Expects the following attributes on the host class:
@@ -209,6 +210,11 @@ class MeshCoreBridgeMixin:
         Routes to Meshtastic and/or RNS based on routing rules.
         """
         try:
+            # 1d Q2: a reply-DM outcome notice goes to its requester ONLY —
+            # never MC→Mesh, never the static RNS destinations below
+            if 'dm_reply_notice' in (getattr(msg, 'metadata', None) or {}):
+                self._route_dm_notice(msg)
+                return
             # Extract content — handle both CanonicalMessage and BridgedMessage
             if hasattr(msg, 'source_address'):
                 # CanonicalMessage
@@ -427,6 +433,38 @@ class MeshCoreBridgeMixin:
             total = self._fanout_count('meshcore_fanout_dropped_queue_full')
             self._fanout_warn('queue_full', f"→MeshCore queue full — message dropped "
                               f"({total} so far)")
+            # 1d (review r1 #1): a consumed @-request leaves its row
+            self._witness_dm_not_sent(msg, "meshcore queue full")
+
+    def _witness_dm_not_sent(self, msg, reason: str) -> None:
+        """An "@contact" request the DM leg consumed (1d Q1) but could not
+        run: one closed ``not_sent`` row, so it is never invisible. An
+        unverified RNS claim reads as its Q7 refusal. Chatter (no @-shape)
+        writes nothing. Never raises."""
+        try:
+            if not self._consumed_by_dm_leg(msg):
+                return
+            parsed = parse_directed_reply(getattr(msg, 'content', None))
+            label = (getattr(msg, 'source_address', None)
+                     or getattr(msg, 'source_id', None) or "unknown")[:8]
+            if (getattr(msg, 'source_network', None) == "rns"
+                    and (getattr(msg, 'metadata', None) or {}).get(
+                        'source_verified') is not True):
+                reason = "unverified sender"
+                label = "?" + label      # a claim, as the Q7 row shows it (r3 N5)
+            refuse = getattr(self._meshcore_handler, 'record_dm_refusal',
+                             None)
+            if refuse is None:
+                return
+            claimed = label.startswith("?")
+            refuse({"contact": parsed.contact_query,
+                    # an unverified sender's own tag is a claim (r4 N4)
+                    "origin": label if claimed else (parsed.origin_label
+                                                     or label)},
+                   "not_sent", reason)
+        except Exception as e:  # noqa: BLE001 — witnessed
+            logger.warning(f"consumed @-request row not recorded: "
+                           f"{type(e).__name__}")
 
     def _fanout_count(self, key: str) -> int:
         with self._stats_lock:
@@ -513,8 +551,17 @@ class MeshCoreBridgeMixin:
             if getattr(meshcore_cfg, 'dm_replies_enabled', True):
                 parsed = parse_directed_reply(content)
                 if parsed is not None:
+                    # 1d Q7: an RNS claim LXMF did not validate is REFUSED
+                    # before any TX — we would DM a contact on a stranger's
+                    # say-so, and could not reach them with the notice
+                    if (src_net == "rns" and (getattr(msg, 'metadata', None)
+                            or {}).get('source_verified') is not True):
+                        self._refuse_unverified_dm(parsed, src_label)
+                        return
                     self._bridge_dm_reply(parsed, net_prefix, src_label, src_net,
-                                          leg_source=self._leg_source(msg))
+                                          leg_source=self._leg_source(msg),
+                                          requester=self._dm_requester(
+                                              msg, parsed))
                     return
 
             # Private never leaves on a channel (bridge matrix F2,
@@ -643,9 +690,100 @@ class MeshCoreBridgeMixin:
             with self._stats_lock:
                 self.stats['errors'] += 1
 
+    def _dm_requester(self, msg, parsed: DirectedReply) -> dict:
+        """Who asked (1d Q2/Q4): the leg the request came in on, its LXMF
+        source (RNS only — the address a notice may go back to), and
+        whether a bridge gateway RELAYED it from another mesh (the LXMF
+        source is then the gateway, not the human — Q4 holds the notice).
+        The decision is ONE pure function, ``requester_relay`` (r2 I1 and
+        r3 I1 were both this classification — the seam + its table test)."""
+        leg = self._leg_source(msg)
+        lxmf = None
+        if leg == "rns":
+            raw = (getattr(msg, 'source_id', None)
+                   or getattr(msg, 'source_address', None) or "")
+            lxmf = str(raw).lower() or None
+        meta = getattr(msg, 'metadata', None) or {}
+        via = requester_relay(
+            origin_label=parsed.origin_label,
+            content=getattr(msg, 'content', None),
+            title=meta.get('lxmf_title'),
+            source_network=meta.get('lxmf_source_network'),
+            lxmf=lxmf, bridge_ids=self._bridge_identities(),
+            # missing (not via _on_lxmf_receive) = unreadable → relayed
+            field_keys=meta.get('lxmf_field_keys'))
+        return {"leg": leg, "lxmf": lxmf, "relayed": via is not None,
+                "via": via}
+
+    def _bridge_identities(self) -> set:
+        """LXMF identities that ARE bridges: the meshtastic_reemit sources.
+        NOT the default LXMF destinations — those are recipients, and the
+        box's own NomadNet inbox is expected among them (gateway preflight
+        `identity_matches_default_lxmf_destination`; Fable r3 I1). Never
+        raises."""
+        out = set()
+        try:
+            reemit = getattr(self.config, 'meshtastic_reemit', None)
+            for s in (getattr(reemit, 'source_identities', None) or ()):
+                out.add(str(s).lower())
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def _refuse_unverified_dm(self, parsed: DirectedReply,
+                              src_label: str) -> None:
+        """1d Q7: no DM, no notice; one closed row + a counter + WARNING
+        (ids only — the request text is never logged)."""
+        with self._stats_lock:
+            self.stats.setdefault('meshcore_dm_refused_unverified', 0)
+            self.stats['meshcore_dm_refused_unverified'] += 1
+        logger.warning(
+            f"Bridge RNS→MC DM @{parsed.contact_query[:12]} REFUSED: "
+            f"unverified sender {src_label} (never announced, or a bad "
+            f"signature) — not sent")
+        refuse = getattr(self._meshcore_handler, 'record_dm_refusal', None)
+        if refuse is not None:
+            try:
+                # the ?-marked source, never the sender's own tag: an
+                # unverified "[Mesh:bob]" is a claim too (r4 N4)
+                refuse({"contact": parsed.contact_query,
+                        "origin": src_label},
+                       "not_sent", "unverified sender")
+            except Exception as e:  # noqa: BLE001 — the refusal stands
+                logger.warning(f"unverified-sender row not recorded: "
+                               f"{type(e).__name__}")
+
+    def _consumed_by_dm_leg(self, msg) -> bool:
+        """1d Q1: True when ``msg`` routes as a MeshCore DM (or its Q7
+        refusal). Applied at the RNS→Mesh dequeue ONLY (spec scope; the
+        Mesh→RNS leg is operator decision D1, see the 1d plan). The same facts _process_bridge_to_meshcore decides on: a MeshCore
+        handler, the leg enabled, not internet/MQTT origin, no MeshCore-origin
+        marker, and an "@contact text" shape."""
+        if not getattr(self, '_meshcore_handler', None):
+            return False
+        if not getattr(getattr(self.config, 'meshcore', None),
+                       'dm_replies_enabled', True):
+            return False
+        # a handler that cannot carry a reply DM (the supervisor handler's
+        # send_text takes no reply_ctx) leaves the request to the chatter
+        # legs, as before 1d — never consumed into nothing (Fable r2 I3)
+        if not callable(getattr(self._meshcore_handler, 'record_dm_refusal',
+                                None)):
+            return False
+        if getattr(msg, 'via_internet', False) or \
+                getattr(msg, 'origin', None) == MessageOrigin.MQTT:
+            return False
+        content = getattr(msg, 'content', None)
+        if not isinstance(content, str):      # r2 N8: never raise here
+            return False
+        if any(m in content for m in _MESHCORE_ORIGIN_MARKERS):
+            return False
+        return parse_directed_reply(content) is not None
+
     def _bridge_dm_reply(self, parsed: DirectedReply, net_prefix: str,
                          src_label: str, src_net: str,
-                         leg_source: Optional[str] = None) -> None:
+                         leg_source: Optional[str] = None,
+                         requester: Optional[dict] = None) -> None:
         """Deliver a parsed "@<contact> <text>" reply as a MeshCore DM.
 
         The DM text carries the origin identity (the Meshtastic sender lifted
@@ -670,6 +808,23 @@ class MeshCoreBridgeMixin:
             logger.debug(
                 f"Bridge {net_prefix}→MC DM @{parsed.contact_query}: duplicate "
                 f"relay copy dropped (multi-gateway fan-in)")
+            # a DIRECT requester's repeat is not a fan-in copy: since 1d Q1
+            # it has no chatter leg either, so it leaves a row (r3 N3).
+            # Relayed copies stay row-less — the first copy has the row.
+            # RNS leg only: a local-Meshtastic copy of a relayed request
+            # still has its chatter leg and must not double-row it (r4 N2)
+            if (isinstance(requester, dict) and requester.get("leg") == "rns"
+                    and requester.get("relayed") is False):
+                refuse = getattr(self._meshcore_handler, 'record_dm_refusal',
+                                 None)
+                if refuse is not None:
+                    try:
+                        refuse({"contact": parsed.contact_query,
+                                "origin": parsed.origin_label or src_label},
+                               "not_sent", "duplicate within 60 s")
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"duplicate row not recorded: "
+                                       f"{type(e).__name__}")
             return
 
         origin = parsed.origin_label or src_label
@@ -679,7 +834,8 @@ class MeshCoreBridgeMixin:
             dm_text = _truncate_utf8(dm_text, 160)
         ok = self.send_to_meshcore(
             dm_text, destination=parsed.contact_query,
-            reply_ctx={"contact": parsed.contact_query, "origin": origin},
+            reply_ctx={"contact": parsed.contact_query, "origin": origin,
+                       "requester": requester},
             source=leg_source)
         if ok:
             logger.info(
