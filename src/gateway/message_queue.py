@@ -30,7 +30,8 @@ from typing import Dict, List, Optional, Callable, Any
 from contextlib import contextmanager
 
 # Import centralized path utility for sudo compatibility
-from utils.db_helpers import connect_tuned
+from utils.db_helpers import (connect_tuned, hold_wal_anchor, release_wal_anchor,
+                              wal_anchor_connection)
 from utils.paths import get_real_user_home
 from utils.live_store_guard import refuse_live_store
 from utils.timeouts import MESSAGE_STALE as _MESSAGE_STALE_TIMEOUT
@@ -167,12 +168,9 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
         self._lock = threading.Lock()
         self._processing = False
         self._process_thread = None
-        # One idle connection held while the queue has a long-lived owner (REL-1 SD
-        # writes, MF lead 9b480ea1). Without it every _get_connection() close was
-        # the LAST: SQLite checkpointed + deleted -wal/-shm, the next open rebuilt
-        # a 32 KB -shm (meshanchor-server: 276 CREATEs / 120 s). Held only by
-        # hold_open() (start_processing, MeshBridge.start): exporters never hold.
-        self._wal_anchor = None
+        # None | 'opening' | 'held' | 'cancelled' — this queue's share of the
+        # process-wide WAL anchor (db_helpers seam, refcounted per path; MF 372ad124).
+        self._anchor_state = None
         self._anchor_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._last_auto_cleanup = 0.0
@@ -1140,38 +1138,43 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
         logger.info("Message queue processing started")
 
     def hold_open(self) -> None:
-        """Hold one idle connection so per-use closes are never the last one.
-
-        For any long-lived owner (start_processing; MeshBridge.start, which
-        drives its queues without it). Idempotent; ended by release() or
-        stop_processing(). Never queried. An open failure is an optimisation
-        lost, not an outage: connect-per-use continues and it is counted.
-        """
-        if self._wal_anchor is not None:
-            return
-        try:  # opened OUTSIDE the lock: may wait out the 30 s busy_timeout
-            conn = connect_tuned(self._db_path, check_same_thread=False)
-        except Exception as e:
+        """Hold this queue's share of the db_helpers WAL anchor (MF 372ad124);
+        idempotent. A failed open is counted; connect-per-use continues."""
+        with self._anchor_lock:
+            if self._anchor_state == "cancelled":   # re-asked mid-open (Fable seam r1 F4):
+                self._anchor_state = "opening"      # the in-flight open now keeps its hold
+                return
+            if self._anchor_state is not None:
+                return
+            self._anchor_state = "opening"
+        # Opened OUTSIDE the lock (Fable r1 N6): the open may wait out busy_timeout.
+        ok = hold_wal_anchor(self._db_path)
+        with self._anchor_lock:
+            cancelled = self._anchor_state == "cancelled"
+            self._anchor_state = "held" if (ok and not cancelled) else None
+        if cancelled and ok:              # a release landed mid-open: drop OUR hold only
+            release_wal_anchor(self._db_path)
+        if not ok:
             with self._lock:
                 self._stats["wal_anchor_failures"] += 1
-            logger.warning(f"Queue WAL anchor not held ({e}); "
-                           f"running connect-per-use (more SD writes)")
-            return
-        with self._anchor_lock:
-            if self._wal_anchor is None:
-                self._wal_anchor, conn = conn, None
-        if conn is not None:          # lost a race to another holder: one anchor only
-            conn.close()
+            logger.warning("Queue WAL anchor not held; connect-per-use (more SD writes)")
 
     def release(self) -> None:
-        """Close the anchor (idempotent). The next per-use close checkpoints."""
+        """Drop this queue's hold (idempotent); never one it does not own."""
         with self._anchor_lock:
-            anchor, self._wal_anchor = self._wal_anchor, None
-        if anchor is not None:
-            try:
-                anchor.close()
-            except Exception as e:
-                logger.debug(f"Queue WAL anchor close: {e}")
+            state = self._anchor_state
+            if state == "opening":
+                self._anchor_state = "cancelled"
+                return
+            if state != "held":
+                return
+            self._anchor_state = None
+        release_wal_anchor(self._db_path)
+
+    @property
+    def _wal_anchor(self):
+        """The shared idle anchor while THIS queue holds it, else None."""
+        return wal_anchor_connection(self._db_path) if self._anchor_state == "held" else None
 
     def stop_processing(self) -> None:
         """Stop background processing."""

@@ -334,14 +334,34 @@ def main(argv=None) -> int:
         "starting fleet collector base_url=%s interval=%.1fs",
         args.base_url, args.interval,
     )
-    cycles = run_loop(
-        base_url=args.base_url,
-        interval_s=args.interval,
-        timeout=args.timeout,
-        host=args.host,
-        db_path=db_path,
-        stop_event=stop,
-    )
+    # WAL anchor (REL-1 SD writes, MF 372ad124): this daemon is fleet_history's
+    # one long-lived writer. Its held -shm also stops the churn for the map /
+    # watchdog / mini readers in OTHER processes (their closes are no longer
+    # the last). A failed hold owns nothing; the loop runs connect-per-use.
+    # init_db is GUARDED (Fable MA seam r1 F1): a read-only SD, full disk or
+    # corrupt DB must stay a per-cycle error the loop survives, never a startup
+    # crash-loop — the anchor is an optimisation, the collector is the service.
+    from utils.db_helpers import hold_wal_anchor, release_wal_anchor
+    anchor_path, held = None, False
+    try:
+        from monitoring import fleet_history
+        anchor_path = fleet_history.init_db(db_path)
+        held = hold_wal_anchor(anchor_path)
+    except Exception as e:
+        logger.warning("fleet_history WAL anchor not held (%s); the loop "
+                       "runs connect-per-use", e)
+    try:
+        cycles = run_loop(
+            base_url=args.base_url,
+            interval_s=args.interval,
+            timeout=args.timeout,
+            host=args.host,
+            db_path=db_path,
+            stop_event=stop,
+        )
+    finally:
+        if held:
+            release_wal_anchor(anchor_path)
     logger.info("collector stopped after %d cycles", cycles)
     return 0
 

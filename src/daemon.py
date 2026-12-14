@@ -407,7 +407,10 @@ class NodeTrackerService(DaemonService):
         self._stop_event.clear()
         try:
             from utils.node_history import NodeHistoryDB
-            self._history = NodeHistoryDB()
+            # WAL anchor (MF 372ad124 seam): the daemon is a long-lived
+            # node_history writer too (Fable MA seam r1 F2) — covers the
+            # map-down window; the map's own hold covers the rest.
+            self._history = NodeHistoryDB(hold_anchor=True)
             self._writer_thread = threading.Thread(
                 target=self._flush_loop,
                 daemon=True,
@@ -417,6 +420,9 @@ class NodeTrackerService(DaemonService):
         except Exception as e:
             # Non-fatal: tracker stays useful in-process even without DB.
             logger.warning(f"NodeHistory persistence disabled: {e}")
+            # A hold taken before the failure (e.g. Thread.start) must not
+            # outlive it: stop() can no longer reach it (Fable MA seam r2 N3).
+            self._close_history_quietly()
             self._history = None
 
         return True
@@ -447,11 +453,21 @@ class NodeTrackerService(DaemonService):
         self._stop_event.set()
         if self._writer_thread and self._writer_thread.is_alive():
             self._writer_thread.join(timeout=timeout)
+        self._close_history_quietly()  # BEFORE tracker.stop, which must always run
         if self._tracker and hasattr(self._tracker, 'stop'):
             try:
                 self._tracker.stop(timeout=timeout)
             except Exception as e:
                 logger.error(f"Node tracker stop error: {e}")
+
+    def _close_history_quietly(self) -> None:
+        """Release the history's WAL anchor; never raises (Fable MA seam r2 N2)."""
+        history = self._history
+        if history is not None and hasattr(history, "close"):
+            try:
+                history.close()
+            except Exception as e:
+                logger.debug(f"node-history close: {e}")
 
     def is_alive(self) -> bool:
         # Node tracker is event-driven, always alive if initialized

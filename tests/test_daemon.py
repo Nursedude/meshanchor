@@ -827,7 +827,10 @@ class TestServiceWrappers:
         recorded = []
 
         class FakeHistory:
-            def __init__(self):
+            def __init__(self, **kw):       # daemon passes hold_anchor=True (WAL seam)
+                pass
+
+            def close(self):
                 pass
 
             def record_observations(self, features):
