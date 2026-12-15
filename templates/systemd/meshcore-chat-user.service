@@ -29,11 +29,18 @@
 # (chat API unreachable, see chat_client_wrapper.sh) repeatedly,
 # systemd parks the unit in failed state after 5 attempts inside
 # StartLimitIntervalSec. The operator sees one clear failure in the
-# journal instead of 392 silent restarts.
+# journal instead of 392 silent restarts. The wrapper first WAITS up to
+# its API budget (45 s), so a slow-starting daemon is outwaited and only
+# a daemon that is really down parks the unit (~4 min: 5 x (45+5) s).
+#
+# No After=meshanchor-daemon.service: a USER manager cannot order against
+# a SYSTEM unit, so it promised an ordering it never gave (2026-12-15
+# 09:27, fork roll: the pane probed :8081 3 s before the API bound). The
+# wrapper's wait IS the ordering.
 
 [Unit]
 Description=MeshAnchor MeshCore Chat Pane (tmux-detached)
-After=default.target network-online.target meshanchor-daemon.service
+After=default.target network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=5
@@ -53,7 +60,10 @@ ExecStartPre=-/usr/bin/tmux kill-session -t meshcore-chat
 # resolve to the wrapper at ~/.config/meshanchor/chat_client_wrapper.sh.
 ExecStart=/usr/bin/tmux new-session -d -s meshcore-chat '__CHAT_PANE_EXEC__'
 
-ExecStop=/usr/bin/tmux kill-session -t meshcore-chat
+# '-': when the wrapper exits its session is gone (and tmux's server with
+# it, when this was the only session); a strict stop then fails ("no server
+# running" / "can't find session") and adds a unit failure on top.
+ExecStop=-/usr/bin/tmux kill-session -t meshcore-chat
 
 Restart=always
 RestartSec=5

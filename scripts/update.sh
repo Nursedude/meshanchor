@@ -429,6 +429,24 @@ if [[ -n "$REAL_USER" && -d "$INSTALL_DIR/templates/systemd" ]]; then
             echo -e "  ${YELLOW}⚠ MeshChatX wrapper NOT refreshed — run: sudo bash $INSTALL_DIR/scripts/install_meshchatx.sh --refresh${NC}"
         fi
     fi
+    # The MeshCore chat-pane wrapper: same gap, same cure (2026-12-15 — the
+    # API wait sat in the repo while meshanchor-server kept a Version 2
+    # wrapper; its Version: line is read by nothing). Installed-only, cmp,
+    # no unit is started or stopped. Its UNIT is rendered (MF-DEPLOY) — never
+    # copied here; the user-unit audit names a stale one and the TUI Install
+    # refreshes it.
+    mcc_src="$INSTALL_DIR/templates/python/chat_client_wrapper.sh"
+    mcc_dst="$REAL_HOME/.config/meshanchor/chat_client_wrapper.sh"
+    if [[ -L "$mcc_dst" ]]; then
+        echo -e "  ${YELLOW}⚠ $mcc_dst is a symlink — NOT refreshed (root never writes through a user-owned link); inspect it${NC}"
+    elif [[ -f "$mcc_dst" && -f "$mcc_src" ]] && ! cmp -s "$mcc_src" "$mcc_dst"; then
+        if install -o "$REAL_USER" -g "$(id -gn "$REAL_USER")" -m 0755 \
+                "$mcc_src" "$mcc_dst"; then
+            echo -e "  ${GREEN}✓ MeshCore chat wrapper refreshed (applies on its next start)${NC}"
+        else
+            echo -e "  ${YELLOW}⚠ MeshCore chat wrapper NOT refreshed — re-run TUI: MeshCore > Chat (tmux pane) > Service control > Install user unit${NC}"
+        fi
+    fi
     chown -R "${REAL_USER}:" "$USER_SYSTEMD_DIR" 2>/dev/null || true
     USER_SVC_UPDATED=true
     if [[ $uut_rc -eq 0 ]]; then
