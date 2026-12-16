@@ -165,6 +165,77 @@ class DialogBackend:
             str(h), str(w)
         ])
 
+    # ------------------------------------------------------------------
+    # Scrollable read-only text — ported from MeshForge backend.textbox
+    # (Fable r5/r6-hardened there). A msgbox CANNOT scroll: text taller
+    # than the box is clipped at the bottom (MA View Logs, 2026-12-15).
+    # ------------------------------------------------------------------
+
+    #: Columns the textbox frame + scrollbar take from the box width.
+    TEXTBOX_FRAME_COLS = 4
+
+    @staticmethod
+    def _fit_width(w: int) -> int:
+        """Clamp a requested width to the live terminal.
+
+        A fixed 78-column box on a narrower terminal (phone SSH, split pane)
+        overflows or fails. Floor of 40 keeps dialogs legible; no-op when the
+        size is unknowable (not a tty, or a 0x0 serial console).
+        """
+        try:
+            cols = os.get_terminal_size().columns
+        except (ValueError, OSError):
+            return w
+        if cols <= 0:
+            return w
+        return max(40, min(w, cols - 2))
+
+    def _textbox_width(self, width: int = None) -> int:
+        return self._fit_width(width if width is not None else max(self.width, 78))
+
+    def textbox_text_columns(self, width: int = None) -> int:
+        """Characters per line ``textbox`` shows without wrapping, on the
+        terminal as it is now."""
+        return self._textbox_width(width) - self.TEXTBOX_FRAME_COLS
+
+    def textbox(self, title: str, text: str, height: int = None,
+                width: int = None) -> None:
+        """Show read-only, scrollable text in-app (whiptail/dialog --textbox).
+
+        --textbox reads a file, so the text is written to a temp file, shown,
+        and removed. Blank input shows "(no output)" — an empty pane must
+        never read as a clean result.
+        """
+        import tempfile
+        h = height if height is not None else max(self.height, 22)
+        try:   # a box taller than the tty is drawn centred and CLIPPED: its
+            # first lines sit off-screen and scrolling never brings them back
+            lines = os.get_terminal_size().lines
+            if lines > 0:   # 0x0 tty = size unknown
+                h = max(8, min(h, lines - 2))
+        except (ValueError, OSError):
+            pass
+        w = self._textbox_width(width)
+        fd, tmp = tempfile.mkstemp(suffix='.txt', prefix='meshanchor_text_')
+        try:
+            # UTF-8 whatever the locale: a legacy charset raised on any
+            # non-ASCII text
+            with os.fdopen(fd, 'w', encoding='utf-8', errors='replace') as f:
+                f.write(text if text else "(no output)")
+            code, _ = self._run(['--title', title, '--scrolltext',
+                                 '--textbox', tmp, str(h), str(w)])
+            # whiptail/dialog: 0 = OK, 255 = ESC. Anything else here is
+            # _run's own failure return (1 on timeout / OSError).
+            if code not in (0, 255):
+                logger.warning("textbox '%s' could not be displayed "
+                               "(%d chars of output unseen)",
+                               title, len(text or ""))
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
     def yesno(self, title: str, text: str, default_no: bool = False,
               height: int = None, width: int = None) -> bool:
         """Display yes/no dialog. Returns True for yes."""

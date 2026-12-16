@@ -24,11 +24,13 @@ TOP (a trailing journalctl hint is easy to miss under 100 log lines):
   2026-12-15: newest line 12-03);
 * the TUI runs as root with no real user to drop to (no SUDO_USER).
 
-The dialog is a whiptail/dialog ``--msgbox``, which cannot scroll: text
+The log goes to the backend's scrollable ``textbox`` (ported from MeshForge
+2026-12-15). It used to go to a ``--msgbox``, which cannot scroll: text
 taller than the box is clipped at the bottom (operator on meshanchor-server
 2026-12-15: "nothing to scroll" — today's lines sat below the fold under
-12-03 ones). So the read is ``-r`` (newest first), a header names the order
-and the newest entry's time, and the size cap cuts the OLDEST lines.
+12-03 ones). The read stays ``-r`` (newest first) with a header naming the
+newest entry's time, so the top of the pane is today either way; a dialog
+without ``textbox`` falls back to the msgbox with the small cap.
 """
 
 import os
@@ -36,8 +38,21 @@ import re
 import subprocess
 from typing import List, Sequence
 
-# Dialog body cap. The log is newest-first (-r), so the cap cuts the OLDEST.
-_BODY_MAX = 3500
+# Body caps. The log is newest-first (-r), so a cap cuts the OLDEST lines,
+# on whole-line boundaries, and says how many it dropped. The textbox cap
+# fits 100 lines of ~600 chars (real meshchatx lines reach 213, Fable r1);
+# the msgbox fallback clips at the bottom, so it keeps the old small cap.
+BODY_MAX = 64000
+MSGBOX_BODY_MAX = 3500
+
+# With --scrolltext whiptail focuses the text: Enter does NOT close the pane
+# (measured, Fable r1 — only Esc, or Tab then Enter). Say so in the title,
+# FIRST: whiptail truncates a title from the END, and as a suffix the hint
+# vanished below ~72 columns (Fable r2: gone at 60x24, a phone SSH width).
+# 28 chars — fits the title row of the narrowest (40-column floor) box.
+# ASCII ONLY: under a non-UTF-8 locale whiptail ENDS a title at its first
+# non-ASCII char ("·" cut it to "Esc closes", Fable r3).
+TEXTBOX_KEYS_PREFIX = "Esc closes | PgDn scrolls | "
 
 # journalctl's own words when it could not open the system journal. The
 # first is the exit-0 case (it read only the caller's files), the second
@@ -103,9 +118,14 @@ def show_user_unit_journal(handler, unit: str, title: str) -> None:
             f"Could not read journal: {e}",
         )
         return
-    handler.ctx.dialog.msgbox(
-        title, format_journal_body(argv, proc.stdout or "",
-                                   proc.stderr or "", proc.returncode))
+    textbox = getattr(handler.ctx.dialog, "textbox", None)
+    if callable(textbox):   # scrollable: the operator can reach all 100
+        textbox(TEXTBOX_KEYS_PREFIX + title, format_journal_body(
+            argv, proc.stdout or "", proc.stderr or "", proc.returncode))
+        return
+    handler.ctx.dialog.msgbox(title, format_journal_body(
+        argv, proc.stdout or "", proc.stderr or "", proc.returncode,
+        body_max=MSGBOX_BODY_MAX))
 
 
 # journalctl's default "short" timestamp: "Dec 15 14:28:39". Anything else
@@ -132,29 +152,46 @@ def _header(stdout: str, returncode: int) -> str:
             continue
         m = _SHORT_STAMP.match(line)
         stamp = m.group(0) if m else "time not recognised"
-        return "newest first · newest entry " + stamp
+        return "newest first - newest entry " + stamp
     if _NO_ENTRIES in stdout:
-        return "newest first · no entries"
-    return (f"newest first · read failed (journalctl exit {returncode}, "
+        return "newest first - no entries"
+    return (f"newest first - read failed (journalctl exit {returncode}, "
             f"no log lines)")
 
 
 def format_journal_body(argv: Sequence[str], stdout: str, stderr: str,
-                        returncode: int = 0) -> str:
+                        returncode: int = 0,
+                        body_max: int = BODY_MAX) -> str:
     """Dialog text: banner, a header saying the order, stderr, then the log.
 
-    The TUI msgbox cannot scroll — text taller than the box is clipped at
-    the BOTTOM — so the newest entries come first and the cap cuts the
-    oldest. journalctl's own stderr (hints) goes above the log so the cap
-    never cuts it either.
+    The newest entries come first, so the cap cuts the OLDEST — on whole
+    lines, with a closing line that says how many were dropped (a half line
+    at the bottom must never pass for the oldest entry). journalctl's own
+    stderr (hints) goes above the log so the cap never cuts it either.
     """
     banner = journal_banner(argv, stderr)
     top = (banner + "\n" if banner else "") + _header(stdout, returncode) + "\n\n"
     err = stderr.strip()
     if err:
         if len(err) > _STDERR_MAX:
-            err = err[:_STDERR_MAX] + " …(stderr cut)"
+            err = err[:_STDERR_MAX] + " ...(stderr cut)"
         top += err + "\n\n"
-    log = stdout or "(no output)"
-    room = max(0, _BODY_MAX - len(top))
-    return top + log[:room]
+    if not stdout:
+        return (top + "(no output)")[:body_max]
+    room = body_max - len(top)
+    if len(stdout) <= room:   # fits whole: never cut, never a marker
+        return top + stdout
+    lines = stdout.splitlines(keepends=True)
+    kept, used = [], 0
+    for i, line in enumerate(lines):
+        rest = len(lines) - i - 1
+        # reserve room for the marker in case a later line will not fit
+        marker = (f"({len(lines) - i} older lines not shown - "
+                  f"over the size cap)\n")
+        need = len(line) + (0 if rest == 0 else len(marker))
+        if used + need > room:
+            return top + "".join(kept) + marker if used + len(marker) <= room \
+                else (top + "".join(kept))[:body_max]
+        kept.append(line)
+        used += len(line)
+    return top + "".join(kept)

@@ -92,7 +92,7 @@ def test_viewer_reads_user_unit_from_system_journal(build, monkeypatch):
     assert "--user" not in argv
     assert "-u" not in argv
     assert "--no-pager" in argv
-    h.ctx.dialog.msgbox.assert_called_once()
+    h.ctx.dialog.textbox.assert_called_once()
 
 
 @pytest.mark.parametrize("build", VIEWERS)
@@ -121,15 +121,15 @@ def test_unreadable_system_journal_puts_a_warning_on_top(build, monkeypatch):
     monkeypatch.delenv("SUDO_USER", raising=False)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     h, view, _ = build()
-    proc = MagicMock(returncode=0, stdout=_STALE_STDOUT * 60,
+    proc = MagicMock(returncode=0, stdout=_STALE_STDOUT * 400,
                      stderr=_NOT_SEEING_HINT)
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
+    body = h.ctx.dialog.textbox.call_args.args[1]
     assert body.startswith("!! This account cannot read the system journal")
     assert "adm" in body.splitlines()[2]
     assert "Users in groups 'adm'" in body  # journalctl's own hint survives
-    assert len(body) <= 3500
+    assert len(body) <= BODY_MAX
 
 
 @pytest.mark.parametrize("build", VIEWERS)
@@ -141,7 +141,7 @@ def test_no_journal_opened_at_all_still_warns(build, monkeypatch):
     proc = MagicMock(returncode=1, stdout="", stderr=hint)
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
+    body = h.ctx.dialog.textbox.call_args.args[1]
     assert body.startswith("!! This account cannot read the system journal")
     assert hint in body
 
@@ -154,15 +154,15 @@ def test_readable_journal_gets_no_banner(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout="Dec 15 14:28:39 today\n", stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
+    body = h.ctx.dialog.textbox.call_args.args[1]
     assert not body.startswith("!!")
     assert body == (
-        "newest first · newest entry Dec 15 14:28:39\n\n"
+        "newest first - newest entry Dec 15 14:28:39\n\n"
         "Dec 15 14:28:39 today\n"
     )
 
 
-# The TUI msgbox (whiptail --msgbox) cannot scroll: text taller than the
+# The TUI msgbox (whiptail --msgbox) could not scroll: text taller than the
 # box is CLIPPED at the bottom (operator 2026-12-15 on meshanchor-server:
 # "nothing to scroll" — the box showed 12-03 lines and today's sat below
 # the fold). So the newest lines must come FIRST, and truncation must drop
@@ -189,8 +189,8 @@ def test_top_of_the_box_is_today(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST, stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    lines = h.ctx.dialog.msgbox.call_args.args[1].splitlines()
-    assert lines[0] == "newest first · newest entry Dec 15 14:28:39"
+    lines = h.ctx.dialog.textbox.call_args.args[1].splitlines()
+    assert lines[0] == "newest first - newest entry Dec 15 14:28:39"
     assert lines[2].startswith("Dec 15 14:28:39")
 
 
@@ -200,11 +200,11 @@ def test_truncation_drops_the_oldest_lines(build, monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     h, view, _ = build()
     old = "Dec 03 23:31:08 meshanchor-server systemd[862]: Started x.\n"
-    proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST + old * 200, stderr="")
+    proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST + old * 400, stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
-    assert len(body) <= 3500
+    body = h.ctx.dialog.textbox.call_args.args[1]
+    assert len(body) <= BODY_MAX
     assert "Dec 15 14:28:39" in body.splitlines()[2]
 
 
@@ -216,8 +216,8 @@ def test_no_entries_says_so_in_the_header(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout="-- No entries --\n", stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    assert h.ctx.dialog.msgbox.call_args.args[1].splitlines()[0] == (
-        "newest first · no entries")
+    assert h.ctx.dialog.textbox.call_args.args[1].splitlines()[0] == (
+        "newest first - no entries")
 
 
 @pytest.mark.parametrize("build", VIEWERS)
@@ -228,7 +228,7 @@ def test_root_without_a_real_user_says_whose_slice_it_is(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout="-- No entries --\n", stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
+    body = h.ctx.dialog.textbox.call_args.args[1]
     assert body.startswith("!! Running as root with no real user")
     assert "-- No entries --" in body
 
@@ -242,7 +242,7 @@ def test_root_dropping_to_the_real_user_gets_no_root_banner(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout="Dec 15 line\n", stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    assert not h.ctx.dialog.msgbox.call_args.args[1].startswith("!!")
+    assert not h.ctx.dialog.textbox.call_args.args[1].startswith("!!")
 
 
 @pytest.mark.skipif(shutil.which("journalctl") is None,
@@ -347,10 +347,10 @@ def test_failed_or_empty_read_is_never_headed_no_entries(
     proc = MagicMock(returncode=rc, stdout="", stderr=stderr)
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
+    body = h.ctx.dialog.textbox.call_args.args[1]
     assert "no entries" not in body
     header = [l for l in body.splitlines() if l.startswith("newest first")][0]
-    assert header == f"newest first · read failed (journalctl exit {rc}, no log lines)"
+    assert header == f"newest first - read failed (journalctl exit {rc}, no log lines)"
 
 
 @pytest.mark.parametrize("build", VIEWERS)
@@ -361,8 +361,8 @@ def test_a_line_that_is_not_a_timestamp_is_not_named_newest(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout="mié 15 14:28:39 box x: y\n", stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    first = h.ctx.dialog.msgbox.call_args.args[1].splitlines()[0]
-    assert first == "newest first · newest entry time not recognised"
+    first = h.ctx.dialog.textbox.call_args.args[1].splitlines()[0]
+    assert first == "newest first - newest entry time not recognised"
 
 
 @pytest.mark.parametrize("build", VIEWERS)
@@ -373,6 +373,160 @@ def test_huge_stderr_cannot_push_the_body_past_the_cap(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST, stderr="e" * 5000)
     with patch("subprocess.run", return_value=proc):
         view()
-    body = h.ctx.dialog.msgbox.call_args.args[1]
-    assert len(body) <= 3500
+    body = h.ctx.dialog.textbox.call_args.args[1]
+    assert len(body) <= BODY_MAX
     assert "Dec 15 14:28:39" in body  # the newest log line still shows
+
+
+# The scrollable pane (backend.textbox, ported from MeshForge): View Logs
+# shows ALL it read, the operator scrolls; newest-first + header stay so
+# the top of the pane is still today.
+from handlers._user_unit_journal import BODY_MAX, MSGBOX_BODY_MAX  # noqa: E402
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_logs_go_to_the_scrollable_pane_not_the_msgbox(build, monkeypatch):
+    h, _, _ = _run_viewer(build, monkeypatch)
+    h.ctx.dialog.textbox.assert_called_once()
+    h.ctx.dialog.msgbox.assert_not_called()
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_a_full_100_line_read_is_shown_whole(build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    line = ("Dec 15 14:28:39 meshanchor-server systemd[857]: "
+            + "x" * 550 + "\n")   # ~600 chars; real meshchatx lines reach 213
+    proc = MagicMock(returncode=0, stdout=line * 100, stderr="")
+    with patch("subprocess.run", return_value=proc):
+        view()
+    body = h.ctx.dialog.textbox.call_args.args[1]
+    assert body.count("Dec 15 14:28:39 meshanchor-server") == 100
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_a_dialog_without_textbox_falls_back_to_the_capped_msgbox(
+        build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    h.ctx.dialog = MagicMock(spec=["msgbox"])
+    proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST * 200, stderr="")
+    with patch("subprocess.run", return_value=proc):
+        view()
+    body = h.ctx.dialog.msgbox.call_args.args[1]
+    assert len(body) <= MSGBOX_BODY_MAX
+    assert body.splitlines()[0] == "newest first - newest entry Dec 15 14:28:39"
+
+
+# Fable r1 (textbox port) I-1: with --scrolltext whiptail puts focus on the
+# text, so Enter does NOT close the pane (measured: only Esc, or Tab then
+# Enter). The way out must be on screen.
+#
+# Fable r2: as a title SUFFIX the hint was truncated away below ~72 columns
+# (whiptail cuts a title from the END: at 60x24 "Esc closes" was gone, at
+# 48x15 only "PgUp/" was left). So the keys go FIRST and must fit the
+# title row of the narrowest box the backend draws (the 40-column floor;
+# measured (r3) title room = box width - 6; the pin uses -7, one safe).
+_FLOOR_TITLE_CHARS = 40 - 7
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_the_pane_title_says_how_to_scroll_and_close(build, monkeypatch):
+    from handlers._user_unit_journal import TEXTBOX_KEYS_PREFIX
+    h, _, _ = _run_viewer(build, monkeypatch)
+    title = h.ctx.dialog.textbox.call_args.args[0]
+    assert title.startswith(TEXTBOX_KEYS_PREFIX)
+    visible = title[:_FLOOR_TITLE_CHARS]
+    assert "Esc closes" in visible
+    assert "PgDn" in visible
+
+
+def test_a_log_that_fits_whole_is_never_cut():
+    """r2 N-1: the marker reserve cut a log whose total fit the cap."""
+    from handlers._user_unit_journal import format_journal_body
+    line = "Dec 15 14:28:39 box x: " + "y" * 6 + "\n"   # 30 chars < the marker
+    stdout = line * 100
+    top_len = len("newest first - newest entry Dec 15 14:28:39\n\n")
+    exact = top_len + len(stdout)
+    for cap in (exact, exact + 20):
+        body = format_journal_body(["journalctl"], stdout, "", 0, body_max=cap)
+        assert "not shown" not in body
+        assert body.count("Dec 15 14:28:39 box") == 100
+
+
+# Fable r1 (textbox port) I-2: a char cap cut mid-line with no marker, so a
+# half line at the bottom read as the oldest entry. Cut on line boundaries
+# and say how many older lines were dropped.
+@pytest.mark.parametrize("line_len", [170, 250, 600])
+def test_a_cut_keeps_whole_lines_and_says_how_many_were_dropped(line_len):
+    from handlers._user_unit_journal import format_journal_body
+    line = "Dec 15 14:28:39 box x: " + "y" * (line_len - 24) + "\n"
+    body = format_journal_body(["journalctl"], line * 100, "", 0,
+                               body_max=5000)
+    assert len(body) <= 5000
+    log_lines = [l for l in body.splitlines() if l.startswith("Dec 15")]
+    assert all(len(l) == line_len - 1 for l in log_lines)
+    kept = len(log_lines)
+    assert kept < 100
+    assert body.rstrip("\n").endswith(
+        f"({100 - kept} older lines not shown - over the size cap)")
+
+
+def test_nothing_cut_means_no_marker():
+    from handlers._user_unit_journal import format_journal_body
+    body = format_journal_body(["journalctl"], _NEWEST_FIRST, "", 0)
+    assert "not shown" not in body
+
+
+# Fable r3: under a non-UTF-8 whiptail (LC_ALL=C, or an LC_ALL/LANG naming an
+# ungenerated locale — r4 measured; an empty LANG is coerced to C.UTF-8) whiptail ENDS a title at its first non-ASCII
+# char — "Esc closes · PgDn …" rendered as just "Esc closes" (21/21 renders),
+# and the r2 suffix form lost its hint the same way. Third round on "the
+# way out / what this pane is must be on screen", so the rule is the seam:
+# a pane TITLE is ASCII, whole, every viewer.
+@pytest.mark.parametrize("build", VIEWERS)
+def test_the_pane_title_is_ascii(build, monkeypatch):
+    h, _, unit = _run_viewer(build, monkeypatch)
+    title = h.ctx.dialog.textbox.call_args.args[0]
+    assert title.isascii(), title
+    assert "journal" in title  # the pane's name survives too
+
+
+def test_one_char_over_the_cap_is_cut_with_a_marker():
+    """r3 N-1: pin the upper edge of the fits-whole return."""
+    from handlers._user_unit_journal import format_journal_body
+    line = "Dec 15 14:28:39 box x: " + "y" * 6 + "\n"
+    stdout = line * 100
+    exact = len("newest first - newest entry Dec 15 14:28:39\n\n") + len(stdout)
+    body = format_journal_body(["journalctl"], stdout, "", 0,
+                               body_max=exact - 1)
+    assert len(body) <= exact - 1
+    assert "older lines not shown" in body
+
+
+# Fable r4: under a non-UTF-8 whiptail a body line holding ANY non-ASCII
+# char is CLIPPED at the box edge, not wrapped (measured LC_ALL=C, 40x10:
+# "newest first - read failed (journalct" — exit code and "no log lines"
+# lost). The text this helper writes itself must therefore be ASCII; given
+# ASCII journal input, the whole body is ASCII. (Non-ASCII inside real
+# journal lines is the backend-locale slice, not this helper's.)
+@pytest.mark.parametrize("stdout,stderr,rc,cap", [
+    (_NEWEST_FIRST, "", 0, 64000),
+    ("-- No entries --\n", "", 0, 64000),
+    ("", "No journal files were opened due to insufficient permissions.\n",
+     1, 64000),
+    ("", "", 0, 64000),
+    ("weird first line\n", "", 0, 64000),
+    (_NEWEST_FIRST * 200, "e" * 5000, 0, 3500),          # cut + stderr cut
+    (_NEWEST_FIRST, _NOT_SEEING_HINT, 0, 64000),         # banner
+])
+def test_the_body_this_helper_writes_is_ascii(stdout, stderr, rc, cap,
+                                              monkeypatch):
+    from handlers._user_unit_journal import format_journal_body
+    monkeypatch.setattr(os, "geteuid", lambda: 0)        # root banner too
+    body = format_journal_body(["journalctl"], stdout, stderr, rc,
+                               body_max=cap)
+    bad = sorted({c for c in body if not c.isascii()})
+    assert not bad, bad

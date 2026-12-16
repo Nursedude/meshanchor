@@ -943,7 +943,7 @@ class UpdatesHandler(BaseHandler):
                  "no template in this checkout: an older render, or a unit the",
                  "other app (MeshForge/MeshAnchor) installed on this shared box.",
                  "Each line names its fix; this screen never changes the box."]
-        # This backend has no scrolling textbox: WRAP to the box (never cut —
+        # Shown in a msgbox (backend.textbox exists since 2026-12-15 but this screen is not moved to it yet): WRAP to the box (never cut —
         # the fixing command is at the end of each line) and size the box.
         import textwrap
         fit = []
