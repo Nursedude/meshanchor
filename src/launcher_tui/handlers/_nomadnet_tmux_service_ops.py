@@ -593,7 +593,7 @@ class NomadNetTmuxServiceOpsMixin:
 
     def _view_nomadnet_tmux_logs(self) -> None:
         show_user_unit_journal(
-            self, "nomadnet", "NomadNet journal (last 100)")
+            self, "nomadnet", "NomadNet journal (newest first)")
 
     def _enable_linger_action_nn(self) -> None:
         username = (

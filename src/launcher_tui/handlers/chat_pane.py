@@ -429,7 +429,7 @@ class ChatPaneHandler(ChatPaneServiceOpsMixin, BaseHandler):
 
     def _view_logs(self) -> None:
         show_user_unit_journal(
-            self, "meshcore-chat", "ChatPane journal (last 100)")
+            self, "meshcore-chat", "ChatPane journal (newest first)")
 
     # ------------------------------------------------------------------
     # apt-install helper (mirrors NomadNet handler pattern)

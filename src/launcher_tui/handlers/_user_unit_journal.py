@@ -23,13 +23,20 @@ TOP (a trailing journalctl hint is easy to miss under 100 log lines):
   prints stale lines plus a generic hint (measured on meshanchor-server
   2026-12-15: newest line 12-03);
 * the TUI runs as root with no real user to drop to (no SUDO_USER).
+
+The dialog is a whiptail/dialog ``--msgbox``, which cannot scroll: text
+taller than the box is clipped at the bottom (operator on meshanchor-server
+2026-12-15: "nothing to scroll" — today's lines sat below the fold under
+12-03 ones). So the read is ``-r`` (newest first), a header names the order
+and the newest entry's time, and the size cap cuts the OLDEST lines.
 """
 
 import os
+import re
 import subprocess
 from typing import List, Sequence
 
-# Dialog body cap: the tail of the output, so the newest lines are kept.
+# Dialog body cap. The log is newest-first (-r), so the cap cuts the OLDEST.
 _BODY_MAX = 3500
 
 # journalctl's own words when it could not open the system journal. The
@@ -64,7 +71,7 @@ def user_unit_journal_argv(
     prefix = [a for a in systemctl_argv if a not in ("systemctl", "--user")]
     return prefix + [
         "journalctl", f"--user-unit={unit}",
-        "-n", str(lines), "--no-pager",
+        "-n", str(lines), "-r", "--no-pager",
     ]
 
 
@@ -90,16 +97,64 @@ def show_user_unit_journal(handler, unit: str, title: str) -> None:
         proc = subprocess.run(
             argv, capture_output=True, text=True, timeout=10,
         )
-        out = (proc.stdout or "") + (proc.stderr or "")
     except (subprocess.SubprocessError, OSError) as e:
         handler.ctx.dialog.msgbox(
             "Logs unavailable",
             f"Could not read journal: {e}",
         )
         return
-    banner = journal_banner(argv, proc.stderr or "")
-    if banner:
-        banner += "\n"  # one blank line between the warning and the log
-    room = _BODY_MAX - len(banner)
-    tail = out[-room:] if len(out) > room else (out or "(no output)")
-    handler.ctx.dialog.msgbox(title, banner + tail)
+    handler.ctx.dialog.msgbox(
+        title, format_journal_body(argv, proc.stdout or "",
+                                   proc.stderr or "", proc.returncode))
+
+
+# journalctl's default "short" timestamp: "Dec 15 14:28:39". Anything else
+# (another locale's month names, a stray line) is never named as a time.
+_SHORT_STAMP = re.compile(r"[A-Z][a-z]{2} [ 0-3]\d \d\d:\d\d:\d\d")
+
+# journalctl's own stdout line for a read that worked and matched nothing.
+_NO_ENTRIES = "-- No entries --"
+
+# stderr goes above the log; capped so it can never push the log (or the
+# whole body) past the dialog cap.
+_STDERR_MAX = 600
+
+
+def _header(stdout: str, returncode: int) -> str:
+    """The first line of the box: the order, and what the read found.
+
+    "no entries" only when journalctl SAID so — an empty stdout from a
+    failed read (rc != 0, a refused sudo hop) is a failure, never an empty
+    log (honest_failure_modes #2).
+    """
+    for line in stdout.splitlines():
+        if not line or line.startswith("--"):
+            continue
+        m = _SHORT_STAMP.match(line)
+        stamp = m.group(0) if m else "time not recognised"
+        return "newest first · newest entry " + stamp
+    if _NO_ENTRIES in stdout:
+        return "newest first · no entries"
+    return (f"newest first · read failed (journalctl exit {returncode}, "
+            f"no log lines)")
+
+
+def format_journal_body(argv: Sequence[str], stdout: str, stderr: str,
+                        returncode: int = 0) -> str:
+    """Dialog text: banner, a header saying the order, stderr, then the log.
+
+    The TUI msgbox cannot scroll — text taller than the box is clipped at
+    the BOTTOM — so the newest entries come first and the cap cuts the
+    oldest. journalctl's own stderr (hints) goes above the log so the cap
+    never cuts it either.
+    """
+    banner = journal_banner(argv, stderr)
+    top = (banner + "\n" if banner else "") + _header(stdout, returncode) + "\n\n"
+    err = stderr.strip()
+    if err:
+        if len(err) > _STDERR_MAX:
+            err = err[:_STDERR_MAX] + " …(stderr cut)"
+        top += err + "\n\n"
+    log = stdout or "(no output)"
+    room = max(0, _BODY_MAX - len(top))
+    return top + log[:room]

@@ -239,7 +239,7 @@ class MeshChatXHandler(MeshChatXServiceOpsMixin, BaseHandler):
 
     def _view_logs(self) -> None:
         show_user_unit_journal(
-            self, "meshchatx", "MeshChatX journal (last 100)")
+            self, "meshchatx", "MeshChatX journal (newest first)")
 
     def _run_preflight_audit(self) -> None:
         """Run the canonical installer in --check mode."""

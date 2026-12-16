@@ -154,7 +154,70 @@ def test_readable_journal_gets_no_banner(build, monkeypatch):
     proc = MagicMock(returncode=0, stdout="Dec 15 14:28:39 today\n", stderr="")
     with patch("subprocess.run", return_value=proc):
         view()
-    assert h.ctx.dialog.msgbox.call_args.args[1] == "Dec 15 14:28:39 today\n"
+    body = h.ctx.dialog.msgbox.call_args.args[1]
+    assert not body.startswith("!!")
+    assert body == (
+        "newest first · newest entry Dec 15 14:28:39\n\n"
+        "Dec 15 14:28:39 today\n"
+    )
+
+
+# The TUI msgbox (whiptail --msgbox) cannot scroll: text taller than the
+# box is CLIPPED at the bottom (operator 2026-12-15 on meshanchor-server:
+# "nothing to scroll" — the box showed 12-03 lines and today's sat below
+# the fold). So the newest lines must come FIRST, and truncation must drop
+# the OLDEST.
+_NEWEST_FIRST = (
+    "Dec 15 14:28:39 meshanchor-server systemd[857]: Started x.\n"
+    "Dec 15 09:27:42 meshanchor-server systemd[857]: Started x.\n"
+    "-- Boot 345a8f5 --\n"
+    "Dec 03 23:31:08 meshanchor-server systemd[862]: Started x.\n"
+)
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_viewer_asks_journalctl_for_newest_first(build, monkeypatch):
+    _, argv, _ = _run_viewer(build, monkeypatch)
+    assert "-r" in argv[argv.index("journalctl"):]
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_top_of_the_box_is_today(build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST, stderr="")
+    with patch("subprocess.run", return_value=proc):
+        view()
+    lines = h.ctx.dialog.msgbox.call_args.args[1].splitlines()
+    assert lines[0] == "newest first · newest entry Dec 15 14:28:39"
+    assert lines[2].startswith("Dec 15 14:28:39")
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_truncation_drops_the_oldest_lines(build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    old = "Dec 03 23:31:08 meshanchor-server systemd[862]: Started x.\n"
+    proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST + old * 200, stderr="")
+    with patch("subprocess.run", return_value=proc):
+        view()
+    body = h.ctx.dialog.msgbox.call_args.args[1]
+    assert len(body) <= 3500
+    assert "Dec 15 14:28:39" in body.splitlines()[2]
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_no_entries_says_so_in_the_header(build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    proc = MagicMock(returncode=0, stdout="-- No entries --\n", stderr="")
+    with patch("subprocess.run", return_value=proc):
+        view()
+    assert h.ctx.dialog.msgbox.call_args.args[1].splitlines()[0] == (
+        "newest first · no entries")
 
 
 @pytest.mark.parametrize("build", VIEWERS)
@@ -264,3 +327,52 @@ def test_guard_catches_stale_form(text):
 ])
 def test_guard_passes_sound_form(text):
     assert not _stale_hits(text)
+
+
+# r1 (newest-first) IMPORTANT: a FAILED read must never be headed "no
+# entries" (honest_failure_modes #2). Measured shapes: `sudo -u nobody
+# journalctl ...` -> rc 1, empty stdout, "No journal files were opened ...";
+# a broken sudo hop -> rc 1, empty stdout, "sudo: a password is required".
+@pytest.mark.parametrize("build", VIEWERS)
+@pytest.mark.parametrize("rc,stderr", [
+    (1, "No journal files were opened due to insufficient permissions.\n"),
+    (1, "sudo: a password is required\n"),
+    (0, ""),  # empty stdout with rc 0 is not "no entries" either
+])
+def test_failed_or_empty_read_is_never_headed_no_entries(
+        build, rc, stderr, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    proc = MagicMock(returncode=rc, stdout="", stderr=stderr)
+    with patch("subprocess.run", return_value=proc):
+        view()
+    body = h.ctx.dialog.msgbox.call_args.args[1]
+    assert "no entries" not in body
+    header = [l for l in body.splitlines() if l.startswith("newest first")][0]
+    assert header == f"newest first · read failed (journalctl exit {rc}, no log lines)"
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_a_line_that_is_not_a_timestamp_is_not_named_newest(build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    proc = MagicMock(returncode=0, stdout="mié 15 14:28:39 box x: y\n", stderr="")
+    with patch("subprocess.run", return_value=proc):
+        view()
+    first = h.ctx.dialog.msgbox.call_args.args[1].splitlines()[0]
+    assert first == "newest first · newest entry time not recognised"
+
+
+@pytest.mark.parametrize("build", VIEWERS)
+def test_huge_stderr_cannot_push_the_body_past_the_cap(build, monkeypatch):
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    h, view, _ = build()
+    proc = MagicMock(returncode=0, stdout=_NEWEST_FIRST, stderr="e" * 5000)
+    with patch("subprocess.run", return_value=proc):
+        view()
+    body = h.ctx.dialog.msgbox.call_args.args[1]
+    assert len(body) <= 3500
+    assert "Dec 15 14:28:39" in body  # the newest log line still shows
