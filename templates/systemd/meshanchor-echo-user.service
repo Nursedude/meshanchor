@@ -14,7 +14,7 @@
 #      ~/.config/systemd/user/meshanchor-echo.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now meshanchor-echo.service
-#   journalctl --user -u meshanchor-echo --since "1 min ago" \
+#   journalctl --user-unit=meshanchor-echo --since "1 min ago" \
 #       | grep "lab-echo destination"
 #
 # Bootstrap (one-time, to seed peers' lab_peers files before enabling):

@@ -29,6 +29,7 @@ from handler_protocol import BaseHandler
 from handlers._meshchatx_service_ops import (
     MeshChatXServiceOpsMixin, lan_open, local_url,
 )
+from handlers._user_unit_journal import show_user_unit_journal
 from utils.paths import (
     MeshChatXPaths,
     get_real_user_home,
@@ -75,7 +76,7 @@ class MeshChatXHandler(MeshChatXServiceOpsMixin, BaseHandler):
                 ("open_ui", "Open Web UI             "
                  + local_url(state.get("listen") or [], state.get("port", 8000))),
                 ("service", "Service Control         start / stop / install"),
-                ("logs", "View Logs               journalctl --user -u meshchatx"),
+                ("logs", "View Logs               journalctl --user-unit=meshchatx"),
                 ("preflight", "Run install audit       scripts/install_meshchatx.sh --check"),
                 ("uninstall", "Uninstall               disable + pipx uninstall"),
                 ("back", "Back"),
@@ -186,7 +187,7 @@ class MeshChatXHandler(MeshChatXServiceOpsMixin, BaseHandler):
                 f"bound. Web servers usually need a few seconds to\n"
                 f"finish startup; try again in 5-10 seconds.\n\n"
                 f"If this persists, check the logs:\n"
-                f"  journalctl --user -u meshchatx -n 50",
+                f"  journalctl --user-unit=meshchatx -n 50",
             )
             return
 
@@ -237,25 +238,8 @@ class MeshChatXHandler(MeshChatXServiceOpsMixin, BaseHandler):
         self.ctx.dialog.msgbox("MeshChatX Web UI", body)
 
     def _view_logs(self) -> None:
-        argv = self._user_systemctl_argv([])
-        # _user_systemctl_argv ends with ['systemctl', '--user'] — swap
-        # in journalctl for the journal viewer.
-        argv = [a for a in argv if a not in ('systemctl', '--user')]
-        argv += ['journalctl', '--user', '-u', 'meshchatx',
-                 '-n', '100', '--no-pager']
-        try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=10,
-            )
-            out = (proc.stdout or '') + (proc.stderr or '')
-        except (subprocess.SubprocessError, OSError) as e:
-            self.ctx.dialog.msgbox(
-                "Logs unavailable",
-                f"Could not read journal: {e}",
-            )
-            return
-        body = out[-3500:] if len(out) > 3500 else (out or "(no output)")
-        self.ctx.dialog.msgbox("MeshChatX journal (last 100)", body)
+        show_user_unit_journal(
+            self, "meshchatx", "MeshChatX journal (last 100)")
 
     def _run_preflight_audit(self) -> None:
         """Run the canonical installer in --check mode."""

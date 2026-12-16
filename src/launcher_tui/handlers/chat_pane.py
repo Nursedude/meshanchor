@@ -37,6 +37,7 @@ from handlers._chat_pane_service_ops import (
     _unit_dest,
     _wrapper_dest,
 )
+from handlers._user_unit_journal import show_user_unit_journal
 from utils.paths import get_real_user_home, get_real_username
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ class ChatPaneHandler(ChatPaneServiceOpsMixin, BaseHandler):
                 choices.append(("attach", "Attach pane             tmux attach -t " + _TMUX_SESSION))
             choices.extend([
                 ("service", "Service Control         start / stop / install"),
-                ("logs", "View Logs               journalctl --user -u meshcore-chat"),
+                ("logs", "View Logs               journalctl --user-unit=meshcore-chat"),
                 ("back", "Back"),
             ])
 
@@ -427,25 +428,8 @@ class ChatPaneHandler(ChatPaneServiceOpsMixin, BaseHandler):
     # ------------------------------------------------------------------
 
     def _view_logs(self) -> None:
-        argv = self._user_systemctl_argv([])
-        argv = [a for a in argv if a not in ("systemctl", "--user")]
-        argv += [
-            "journalctl", "--user", "-u", "meshcore-chat",
-            "-n", "100", "--no-pager",
-        ]
-        try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=10,
-            )
-            out = (proc.stdout or "") + (proc.stderr or "")
-        except (subprocess.SubprocessError, OSError) as e:
-            self.ctx.dialog.msgbox(
-                "Logs unavailable",
-                f"Could not read journal: {e}",
-            )
-            return
-        body = out[-3500:] if len(out) > 3500 else (out or "(no output)")
-        self.ctx.dialog.msgbox("ChatPane journal (last 100)", body)
+        show_user_unit_journal(
+            self, "meshcore-chat", "ChatPane journal (last 100)")
 
     # ------------------------------------------------------------------
     # apt-install helper (mirrors NomadNet handler pattern)

@@ -733,6 +733,6 @@ sys.exit(main())
                     print(f"\nCheck logs: cat {logfile}")
             else:
                 print(f"\nNo logfile found at: {logfile}")
-            print(f"  journalctl --user -u nomadnet -n 50")
+            print(f"  journalctl --user-unit=nomadnet -n 50")
 
         return connection_refused

@@ -323,7 +323,7 @@ class MeshChatXServiceOpsMixin:
                       f"daemon may still be warming up\033[0m")
         if svc["n_restarts"] and svc["n_restarts"] > 0:
             print(f"  Restarts:  \033[0;33m{svc['n_restarts']} — check "
-                  f"journalctl --user -u meshchatx\033[0m")
+                  f"journalctl --user-unit=meshchatx\033[0m")
             logger.warning(
                 "MeshChatX user unit has restarted %d times",
                 svc["n_restarts"],

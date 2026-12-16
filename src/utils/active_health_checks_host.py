@@ -106,7 +106,7 @@ def _journal_user_unit_has_lines(
     did have lines and were genuinely judged.
 
     ⚠️ Do NOT justify this by "the user journal is dark on that box".
-    ``journalctl --user`` there reports *No journal files were found*, but that
+    journalctl's per-user mode (``--user``) there reports *No journal files were found*, but that
     is the per-user client path; the root ``USER_UNIT=`` selector this module
     uses works fine and returns lines for the units that logged any. Two
     different access routes — checked 2026-08-13 after an earlier read of mine
@@ -420,7 +420,7 @@ def check_user_timer_unit_failing(
             f"newest failure. These are invisible to every 'is it running' "
             f"check — a oneshot is inactive between firings by design and "
             f"never crashloops. Inspect: systemctl --user status <unit> ; "
-            f"journalctl --user -u <unit> -n 50. Usual cause is a missing "
+            f"journalctl --user-unit=<unit> -n 50. Usual cause is a missing "
             f"input (config/peers file), which fails every cadence forever "
             f"without alerting anyone."
         ),

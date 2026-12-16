@@ -33,6 +33,7 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from handlers._user_unit_journal import show_user_unit_journal
 from utils.paths import get_real_user_home, get_real_username
 
 logger = logging.getLogger(__name__)
@@ -471,7 +472,7 @@ class NomadNetTmuxServiceOpsMixin:
                 choices.append(("linger", "Enable linger           survive logout"))
                 choices.append(("reinstall", "Reinstall user unit (refresh templates)"))
                 choices.append(("uninstall", "Uninstall user unit"))
-            choices.append(("logs", "View Logs               journalctl --user -u nomadnet"))
+            choices.append(("logs", "View Logs               journalctl --user-unit=nomadnet"))
             choices.append(("back", "Back"))
 
             choice = self.ctx.dialog.menu(
@@ -591,25 +592,8 @@ class NomadNetTmuxServiceOpsMixin:
         self.ctx.dialog.msgbox(title, body)
 
     def _view_nomadnet_tmux_logs(self) -> None:
-        argv = self._user_systemctl_argv([])
-        argv = [a for a in argv if a not in ("systemctl", "--user")]
-        argv += [
-            "journalctl", "--user", "-u", "nomadnet",
-            "-n", "100", "--no-pager",
-        ]
-        try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=10,
-            )
-            out = (proc.stdout or "") + (proc.stderr or "")
-        except (subprocess.SubprocessError, OSError) as e:
-            self.ctx.dialog.msgbox(
-                "Logs unavailable",
-                f"Could not read journal: {e}",
-            )
-            return
-        body = out[-3500:] if len(out) > 3500 else (out or "(no output)")
-        self.ctx.dialog.msgbox("NomadNet journal (last 100)", body)
+        show_user_unit_journal(
+            self, "nomadnet", "NomadNet journal (last 100)")
 
     def _enable_linger_action_nn(self) -> None:
         username = (
