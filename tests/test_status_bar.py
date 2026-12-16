@@ -376,10 +376,16 @@ class TestDialogBackendIntegration:
 
         # Should still work without error
         backend.msgbox("Test", "Hello")
-        mock_run.assert_called_once()
 
-        # --backtitle should NOT be in the command (graceful fallback)
-        call_args = mock_run.call_args[0][0]
+        # Check the whiptail call specifically (MeshForge twin form):
+        # _run may also call subprocess.run for `locale -a` (locale seam,
+        # MeshForge a31c9200). Intent: dialog rendered once + no --backtitle.
+        whiptail_calls = [
+            c for c in mock_run.call_args_list
+            if c.args and c.args[0] and c.args[0][0] == 'whiptail'
+        ]
+        assert len(whiptail_calls) == 1, f"Expected one whiptail call, got {len(whiptail_calls)}"
+        call_args = whiptail_calls[0].args[0]
         assert '--backtitle' not in call_args
 
 

@@ -251,3 +251,30 @@ def test_fake_dialog_refuses_a_default_item_that_is_not_a_tag():
     fd.menu("T", "t", [("a", "A")], default_item="a")
     with _pt.raises(AssertionError):
         fd.menu("T", "t", [("a", "A")], default_item="nope")
+
+
+def test_run_reads_the_capture_as_utf8_explicitly(monkeypatch):
+    """The dialog child draws/writes UTF-8 (locale seam); the parent's codec
+    must not decide — an ascii decode raised UnicodeDecodeError out of _run
+    (Fable MA r1 F2). Twin of MeshForge's test_config_edit_in_app pin."""
+    import builtins
+    import backend as be
+    from types import SimpleNamespace
+    b = DialogBackend.__new__(DialogBackend)
+    b.backend = 'whiptail'
+    b._status_bar = None
+    monkeypatch.setattr(be.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(be, "clear_screen", lambda: None)
+    monkeypatch.setattr(be, "_available_locales", lambda: None)
+    reads = []
+    real_open = builtins.open
+
+    def spy(f, mode="r", *a, **k):
+        if mode == "r":
+            reads.append(k)
+        return real_open(f, mode, *a, **k)
+    monkeypatch.setattr(builtins, "open", spy)
+    b._run(["--msgbox", "x", "8", "40"])
+    assert reads and reads[-1].get("encoding") == "utf-8"
+    assert reads[-1].get("errors") == "replace"
