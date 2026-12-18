@@ -27,6 +27,31 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+from utils.stamp_age import FUTURE_SLOP_S
+
+#: Cache files are served only when their mtime age is >= -FUTURE_SLOP_S.
+#: A negative age (box clock came back BEHIND the file — RTC-less Pi) passed
+#: ``age < max_age`` and served the MQTT / node_cache / rns caches as fresh
+#: (hfm #6; MeshForge port 12-18). One WARNING per episode per path (hfm #9),
+#: re-armed by a sane read so the journal is not written every collect.
+MQTT_CACHE_FRESH_S = 300.0
+_FUTURE_WARNED: set = set()
+
+
+def _future_mtime(path, age: float) -> bool:
+    """True when ``path``'s mtime is ahead of the clock beyond the slop."""
+    key = str(path)
+    if age < -FUTURE_SLOP_S:
+        if key not in _FUTURE_WARNED:
+            _FUTURE_WARNED.add(key)
+            logger.warning(
+                "%s mtime is %ds in the future — box clock went backward? "
+                "Not served until the clock catches up (clock artifact).",
+                key, int(-age))
+        return True
+    _FUTURE_WARNED.discard(key)
+    return False
+
 # --- Imports ---
 from utils.safe_import import safe_import
 
@@ -933,7 +958,8 @@ class MapDataCollector(
             mqtt_cache = self._cache_dir / "mqtt_nodes.json"
             if mqtt_cache.exists():
                 age = time.time() - mqtt_cache.stat().st_mtime
-                if age < 300:  # Less than 5 minutes old
+                if not _future_mtime(mqtt_cache, age) \
+                        and age < MQTT_CACHE_FRESH_S:
                     with open(mqtt_cache) as f:
                         data = json.load(f)
                     if data.get("type") == "FeatureCollection":
@@ -954,7 +980,9 @@ class MapDataCollector(
             try:
                 age = time.time() - cache_path.stat().st_mtime
                 max_age = self.get_node_cache_max_age_seconds()
-                if age < max_age:  # Configurable, default 48 hours
+                if _future_mtime(cache_path, age):
+                    pass   # clock artifact — not served, witnessed once
+                elif age < max_age:  # Configurable, default 48 hours
                     with open(cache_path) as f:
                         data = json.load(f)
 
@@ -1000,7 +1028,9 @@ class MapDataCollector(
             try:
                 age = time.time() - rns_cache.stat().st_mtime
                 max_age = self.get_rns_cache_max_age_seconds()
-                if age < max_age:  # Configurable, default 1 hour
+                if _future_mtime(rns_cache, age):
+                    pass   # clock artifact — not served, witnessed once
+                elif age < max_age:  # Configurable, default 1 hour
                     with open(rns_cache) as f:
                         data = json.load(f)
 
