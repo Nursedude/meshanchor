@@ -99,3 +99,13 @@ def test_future_stamped_snapshot_is_unknown_not_fresh(tmp_path):
     p.write_text(json.dumps({"ts": now + 3000, "snapshot": {"x": 1}}))
     snap, err = read_delivery_snapshot(str(p), now)
     assert snap is None and "future" in err
+
+
+def test_reason_is_identical_across_ticks(tmp_path):
+    """MeshForge port 12-18: the reason used to embed int(age), which changes
+    every tick and defeated the brief's unchanged-skip (SD-wear guard)."""
+    for offset, word in ((-3000.0, "stale"), (3000.0, "future")):
+        doc = _snap(NOW + offset, NOW - 60)
+        _s1, e1 = _read(tmp_path, doc, NOW)
+        _s2, e2 = _read(tmp_path, doc, NOW + 30)
+        assert e1 and e1 == e2 and word in e1
