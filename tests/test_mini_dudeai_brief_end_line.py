@@ -79,3 +79,23 @@ def test_write_brief_reads_the_snapshot_beside_the_state_home(tmp_path):
                        str(tmp_path / "mini_dudeai_history.jsonl"),
                        str(tmp_path / "brief.md"), state=_state(last_tick=now), now_ts=now)
     assert "confirmation_rate 0.968" in text
+
+
+def test_end_future_slop_is_meshanchor_s_delivery_constant():
+    """hfm #5 + #6 (MeshForge 12-17 port): brief.py is byte-identical with
+    MeshForge, where END_FUTURE_SLOP_S is pinned to the gateway probe's
+    slop; HERE it is pinned to MeshAnchor's own delivery-window slop, so the
+    shared constant is true in both twins."""
+    from mini_dudeai import brief as b
+    from utils.active_health_checks_delivery import FUTURE_SLOP_S
+    assert b.END_FUTURE_SLOP_S == FUTURE_SLOP_S
+
+
+def test_future_stamped_snapshot_is_unknown_not_fresh(tmp_path):
+    """A record stamped past the slop is a clock artifact (RTC-less box whose
+    clock came back behind it) — never a number in the END line."""
+    now = 1_800_000_000.0
+    p = tmp_path / "delivery_snapshot.json"
+    p.write_text(json.dumps({"ts": now + 3000, "snapshot": {"x": 1}}))
+    snap, err = read_delivery_snapshot(str(p), now)
+    assert snap is None and "future" in err
