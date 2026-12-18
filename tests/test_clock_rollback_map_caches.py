@@ -91,8 +91,20 @@ def test_future_mtime_warns_once_per_episode(tmp_path, caplog):
     assert sum("in the future" in r.getMessage() for r in caplog.records) == 2
 
 
+def test_future_warning_is_capped(tmp_path, caplog):
+    """A finite but absurd mtime gap prints the ONE bound
+    (stamp_age.fmt_secs), never ~300 digits."""
+    p = tmp_path / "y.json"
+    mdc._FUTURE_WARNED.discard(str(p))
+    with caplog.at_level(logging.WARNING, logger=mdc.__name__):
+        assert mdc._future_mtime(p, -1e300) is True
+    msg = caplog.records[-1].getMessage()
+    assert ">10000000000s" in msg and len(msg) < 300
+
+
 def test_stamp_age_is_byte_identical_to_meshforge():
-    """Untracked by parity_check — pinned here instead (hfm #5)."""
+    """Pinned from both sides (hfm #5): here, and MeshForge's
+    scripts/parity_check.py BYTE_IDENTICAL (12-18)."""
     from pathlib import Path
     mf = Path("/opt/meshforge/src/utils/stamp_age.py")
     if not mf.exists():

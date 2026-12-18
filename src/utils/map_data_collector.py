@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from utils.stamp_age import FUTURE_SLOP_S
+from utils.stamp_age import FUTURE_SLOP_S, fmt_secs
 
 #: Cache files are served only when their mtime age is >= -FUTURE_SLOP_S.
 #: A negative age (box clock came back BEHIND the file — RTC-less Pi) passed
@@ -45,9 +45,9 @@ def _future_mtime(path, age: float) -> bool:
         if key not in _FUTURE_WARNED:
             _FUTURE_WARNED.add(key)
             logger.warning(
-                "%s mtime is %ds in the future — box clock went backward? "
+                "%s mtime is %s in the future — box clock went backward? "
                 "Not served until the clock catches up (clock artifact).",
-                key, int(-age))
+                key, fmt_secs(-age))
         return True
     _FUTURE_WARNED.discard(key)
     return False
