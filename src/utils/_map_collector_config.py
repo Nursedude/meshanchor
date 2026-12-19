@@ -14,6 +14,8 @@ import logging
 import math
 import time
 
+from utils.finite_stamp import finite
+
 logger = logging.getLogger(__name__)
 
 # A last_heard more than this many seconds in the FUTURE is implausible (upstream
@@ -150,25 +152,30 @@ class MapCollectorConfigMixin:
         (== "unknown") for anything unparseable, and NEVER raises. A source cache
         can carry a timestamp as an ISO string; passing that into a `<= 0`
         comparison raises TypeError, which a collector's `except` turns into a
-        DROPPED node — worse than rendering it offline. (QA audit 2026-07-06.)"""
-        if v is None or isinstance(v, bool):
-            return 0.0
-        if isinstance(v, (int, float)):
-            return float(v)
+        DROPPED node — worse than rendering it offline. (QA audit 2026-07-06.)
+
+        The number rule is ``utils.finite_stamp.finite`` — THE one rule, not a
+        copy (MeshForge port 2026-12-18): this copy raised OverflowError on a
+        400-digit int (breaking NEVER-raises) and passed NaN / ±inf (and the
+        strings "nan", "inf", "1e999") through, which ``json.dumps`` serves as
+        ``NaN``/``Infinity`` — not JSON; a browser rejects the WHOLE payload.
+        Parsing a string is this function's job; judging the number is
+        finite()'s."""
         if isinstance(v, str):
             s = v.strip()
             if not s:
                 return 0.0
             try:
-                return float(s)
+                v = float(s)
             except ValueError:
-                pass
-            try:
-                from datetime import datetime
-                return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                return 0.0
-        return 0.0
+                try:
+                    from datetime import datetime
+                    v = datetime.fromisoformat(
+                        s.replace("Z", "+00:00")).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    return 0.0
+        f = finite(v)
+        return 0.0 if f is None else f
 
     def _is_node_online(self, last_heard, source: str = "meshtastic") -> bool:
         """Determine if a node is online based on last_heard timestamp.
