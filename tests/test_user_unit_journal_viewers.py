@@ -262,7 +262,12 @@ def test_real_journalctl_accepts_the_argv():
 # `--user -u x`, `-u x --user`, `--user --unit=x`, `-q --user -fu x` ...
 # List rule (whole file, spans newlines): a "journalctl" literal followed,
 # within the same list, by a "--user" element.
-_STALE_LINE = re.compile(r"journalctl\b[^\n]*?\s--user(?![-\w])")
+# The line rule's command ends where systemctl/loginctl begin: a one-line JSON
+# rule annotation reads "journalctl --user-unit=x -n 50; systemctl --user
+# status x", and that bare `--user` is systemctl's (MeshForge port,
+# 2026-12-18; a separator class `[;|&]` missed `-g 'a|b' --user -u x`).
+_STALE_LINE = re.compile(
+    r"journalctl\b(?:(?!systemctl|loginctl)[^\n])*?\s--user(?![-\w])")
 _STALE_LIST = re.compile(
     r"[\"']journalctl[\"']"
     r"(?:\s*,\s*(?:f?[\"'][^\"'\n]*[\"']|[\w.]+))*?"
@@ -280,7 +285,11 @@ def _stale_hits(text):
 
 def test_no_stale_user_journal_command_left_in_tree():
     hits = []
-    for top in ("src", "scripts", "templates"):
+    # configs/ (mini rule annotations) and .claude/skills carry operator- and
+    # session-facing hints too — MeshForge's 4 stale annotations hid in
+    # exactly the tree this guard did not scan (2026-12-18).
+    for top in ("src", "scripts", "templates", "configs", ".claude/skills"):
+        assert (REPO_ROOT / top).is_dir(), f"scanned tree vanished: {top}"
         for path in sorted((REPO_ROOT / top).rglob("*")):
             if not path.is_file() or "__pycache__" in path.parts:
                 continue
@@ -312,6 +321,11 @@ def test_no_stale_user_journal_command_left_in_tree():
     '["journalctl","--user","--unit","x"]',
     "journalctl --user -fu x",
     '["journalctl", f"-n{n}", "--user", "-u", unit]',
+    "Check: journalctl --user -u nomadnet -n 50; systemctl --user status x",
+    "systemctl --user status x; journalctl --user -u x",
+    "journalctl -g 'err|fail' --user -u x",
+    'journalctl --since "1 min ago; now" --user -u x',
+    "journalctl -t 'a&b' --user -u x",
 ])
 def test_guard_catches_stale_form(text):
     """The guard above is only evidence if it can fail."""
@@ -324,6 +338,9 @@ def test_guard_catches_stale_form(text):
     "journalctl's per-user mode (``--user``) there reports",
     '["systemctl", "--user", "restart", "x"]',
     "journalctl -u rnsd\nsystemctl --user status x",
+    "Check: journalctl --user-unit=nomadnet -n 50; systemctl --user status x",
+    "journalctl -u rnsd | grep x && systemctl --user restart y",
+    "journalctl --user-unit=x -n 50 then systemctl --user status x",
 ])
 def test_guard_passes_sound_form(text):
     assert not _stale_hits(text)
