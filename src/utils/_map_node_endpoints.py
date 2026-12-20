@@ -29,7 +29,7 @@ endpoint sets differ: MA has no region-presets/settings/view-preset
 endpoints, so those have no counterpart here).
 """
 
-import json
+from utils.strict_json import dumps_bytes
 import logging
 import math
 import os
@@ -503,12 +503,12 @@ class NodeDataEndpointsMixin:
 
     def _serve_terrain_busy(self):
         """503 + Retry-After: every terrain slot on this box is in use."""
-        body = json.dumps({
+        body = dumps_bytes({
             "error": "terrain busy",
             "detail": (f"this box is already running its maximum concurrent "
                        f"terrain computations; retry in {_TERRAIN_RETRY_AFTER_S}s"),
             "retry_after_s": _TERRAIN_RETRY_AFTER_S,
-        }).encode()
+        })
         self.send_response(503)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))

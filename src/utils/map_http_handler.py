@@ -41,6 +41,7 @@ Radio Control API (MeshAnchor-owned):
 
 import gzip
 import json
+from utils.strict_json import dumps_bytes
 import ipaddress
 import socket
 import logging
@@ -983,7 +984,7 @@ class MapRequestHandler(
 
     def _serve_json(self, obj: Any, status: int = 200):
         """Helper to serve a JSON response (gzipped when client supports)."""
-        data = json.dumps(obj).encode()
+        data = dumps_bytes(obj)
         payload, encoding = self._maybe_gzip(data)
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -1021,7 +1022,7 @@ class MapRequestHandler(
         """
         def _build():
             obj = build_obj()
-            raw = json.dumps(obj).encode()
+            raw = dumps_bytes(obj)
             gz = (
                 gzip.compress(raw, compresslevel=6)
                 if len(raw) >= self._GZIP_MIN_BYTES

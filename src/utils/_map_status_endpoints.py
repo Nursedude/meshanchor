@@ -23,6 +23,7 @@ block is leaner — no watchdog/mini-dudeai/radio-config stitches yet).
 """
 
 import json
+from utils.strict_json import dumps_bytes, non_finite_scrubbed_total
 import logging
 import os
 import time
@@ -322,7 +323,15 @@ class StatusEndpointsMixin:
                 except Exception as e:
                     logger.debug(f"{stat_key} cache stats lookup failed: {e}")
 
-        data = json.dumps(status).encode()
+        # Serving-seam witness (hfm #9): SERIALIZATIONS in this process that
+        # carried a non-finite float, scrubbed to null by utils.strict_json.
+        # Read BEFORE this response serializes, so a scrub of this very
+        # payload shows on the next read.
+        status["serving"] = {
+            "non_finite_scrubbed": non_finite_scrubbed_total(),
+        }
+
+        data = dumps_bytes(status)
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))

@@ -30,6 +30,8 @@ import threading
 import time
 from typing import Dict, List, Optional
 
+from utils.finite_stamp import finite
+
 # Meshtastic imports — optional gateway support in MeshAnchor.
 # Split into independent try blocks: meshtastic_http does not exist in
 # MeshAnchor (it was never ported from MeshForge). Importing it together
@@ -512,6 +514,8 @@ class MeshtasticDataCollectorMixin:
         # Treat a meaningfully-future stamp as unknown; a small negative (benign
         # skew) rounds to "0s ago". (QA audit 2026-07-06.)
         last_heard = data.get('lastHeard', 0)
+        if finite(last_heard) is None:   # NaN/±inf/junk → unknown, never a raise
+            last_heard = 0
         age_seconds = int(now - last_heard) if last_heard else None
         if age_seconds is not None and age_seconds < -_FUTURE_SKEW_TOLERANCE_S:
             last_heard = 0
@@ -580,6 +584,8 @@ class MeshtasticDataCollectorMixin:
 
         # Determine online status (SSOT clamps a forged/future stamp).
         last_heard = data.get('lastHeard', 0)
+        if finite(last_heard) is None:   # NaN/±inf/junk → unknown, never a raise
+            last_heard = 0
         is_online = self._is_node_online(last_heard, source="meshtastic")
 
         # Format last_seen — clamp a future/forged stamp to unknown, not "-42s ago".
@@ -679,6 +685,8 @@ class MeshtasticDataCollectorMixin:
                             user = data.get('user', {})
                             device_metrics = data.get('deviceMetrics', {})
                             cli_last_heard = data.get('lastHeard', 0)
+                            if finite(cli_last_heard) is None:   # same rule as the TCP parsers
+                                cli_last_heard = 0
                             feature = self._make_feature(
                                 node_id=_canonical_meshtastic_id(
                                     data.get('id') or user.get('id'), data.get('num')),

@@ -16,10 +16,15 @@ at all — PRE-EXISTING; MeshForge fixed that 11-08), so it is not pinned
 here. It must yield JSON that serializes under
 `allow_nan=False`, the stamp read as unknown (0).
 
-⚠️ STILL OPEN — the serving-seam slice (Fable r1 12-18, IMP-3). Paths that
-JUDGE a stamp through `_is_node_online` (coerced) and then STORE the RAW
-value as `last_heard`, so a non-finite stamp still reaches JSON (MeshAnchor
-names — MeshForge's twin of this file lists its own):
+CLOSED 2026-12-19 by the serving-seam port (MeshForge 187cb752) —
+`tests/test_map_serving_seam_finite.py`: the SERVE layer (`utils.strict_json`,
+AST-guarded in every response/frame-writing module) nulls any non-finite
+float in any field; the SOURCE layer scrubs inside `_make_feature` (which the
+meshcore_public `last_advert` path below goes through) and the three
+meshtastic `lastHeard` parsers zero a non-finite stamp instead of raising.
+The open list as it stood (Fable r1 12-18, IMP-3) — paths that JUDGE a stamp
+through `_is_node_online` (coerced) and then STORE the RAW value as
+`last_heard` (MeshAnchor names — MeshForge's twin of this file lists its own):
   - `_parse_tcp_node` and `_extract_node_info_without_position`
     (`_map_collector_meshtastic.py`; `lastHeard` NaN → ValueError, ±inf →
     OverflowError from `int(now - last_heard)`)

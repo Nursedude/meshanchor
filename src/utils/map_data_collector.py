@@ -1222,7 +1222,22 @@ class MapDataCollector(
                       air_util_tx: Optional[float] = None,
                       channel_name: str = "",
                       has_encryption: Optional[bool] = None) -> Dict:
-        """Create a GeoJSON Feature for a node."""
+        """Create a GeoJSON Feature for a node.
+
+        No non-finite float is stored (hfm #1, serving-seam slice; MeshForge
+        187cb752): a NaN/±inf reading is UNKNOWN (None), a non-finite stamp
+        reads unknown (last_heard 0, last_seen falls to its default label).
+        ``utils.strict_json`` is the serve-side guarantee."""
+        def _nf(v):
+            return None if isinstance(v, float) and not math.isfinite(v) else v
+
+        snr, rssi, battery = _nf(snr), _nf(rssi), _nf(battery)
+        temperature, humidity, pressure = _nf(temperature), _nf(humidity), _nf(pressure)
+        pm25, co2, iaq = _nf(pm25), _nf(co2), _nf(iaq)
+        channel_utilization, air_util_tx = _nf(channel_utilization), _nf(air_util_tx)
+        last_heard = _nf(last_heard)
+        if isinstance(last_seen, float) and not math.isfinite(last_seen):
+            last_seen = ""
         props = {
             "id": str(node_id),
             "name": name or str(node_id),

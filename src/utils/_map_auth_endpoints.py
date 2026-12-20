@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 import json
+from utils.strict_json import dumps_bytes
 from typing import Optional
 
 from utils import web_auth
@@ -247,7 +248,7 @@ class AuthEndpointsMixin:
                                   "that code is wrong, used, expired or burned — run pair again")
             return
         self.login_tries.refund(client)   # a right code is not a wrong try
-        body = json.dumps({"operator": True}).encode("utf-8")
+        body = dumps_bytes({"operator": True})
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -265,7 +266,7 @@ class AuthEndpointsMixin:
             self._auth().end(web_auth.cookie_token(self.headers.get("Cookie")))
         except web_auth.StoreUnavailable:
             pass  # nothing to end; the cookie is cleared below either way
-        body = json.dumps({"operator": False}).encode("utf-8")
+        body = dumps_bytes({"operator": False})
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Set-Cookie", web_auth.clear_cookie_value())
