@@ -460,6 +460,15 @@
         .offline-indicator.visible { display: block; }
 
         /* Update indicator - positioned below Leaflet zoom controls */
+        .map-blind .leaflet-marker-pane,
+        .map-blind .leaflet-overlay-pane { filter: grayscale(1) opacity(0.55); }
+        #map-blind-banner {
+            position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+            z-index: 2000; max-width: calc(100% - 32px);
+            background: #3e2723; color: #ffcc80; border: 1px solid #ff9800;
+            padding: 8px 14px; border-radius: 6px; font-size: 13px;
+        }
+
         .update-indicator {
             position: absolute;
             top: 80px;
@@ -2653,6 +2662,11 @@
     // ============================================
 
     function loadNodes(geojson) {
+        // Refuse before storing: a bad body kept as currentGeoJSON let the next
+        // filter click blank the map (H1 review r1).
+        if (!geojson || !Array.isArray(geojson.features)) {
+            throw new Error('the node feed sent no node list');
+        }
         state.currentGeoJSON = geojson;
         state.lastUpdate = Date.now();
         state.updateCount++;
@@ -3426,38 +3440,10 @@
         }
     }
 
-    async function refreshNodes() {
-        // 1. Check for embedded data (injected by GTK panel)
-        if (window.meshanchorData) {
-            loadNodes(window.meshanchorData);
-            updateApiStatus(true);
-            return;
-        }
-
-        // 2. Try local API
-        try {
-            const response = await fetch('/api/nodes/geojson');
-            if (response.ok) {
-                loadNodes(await response.json());
-                updateApiStatus(true);
-                return;
-            }
-            updateApiStatus(false, `HTTP ${response.status}`);
-        } catch (e) {
-            updateApiStatus(false, e.message);
-        }
-
-        // 3. Check URL params
-        const params = new URLSearchParams(window.location.search);
-        if (params.has('data')) {
-            try {
-                loadNodes(JSON.parse(decodeURIComponent(params.get('data'))));
-                return;
-            } catch (e) { /* bad data */ }
-        }
-
-        // 4. Demo data for development/preview
-        loadNodes({
+    // Development/preview nodes. Loaded ONLY with ?demo=1, never as a
+    // fallback: a failed fetch used to draw these (an online 'Honolulu
+    // Gateway') and the marker diff then removed the real nodes (maps audit H1).
+    const DEMO_GEOJSON = {
             "type": "FeatureCollection",
             "features": [
                 {
@@ -3527,7 +3513,84 @@
                     }
                 }
             ]
-        });
+        };
+
+    // ---- Blind state (maps audit H1) ------------------------------------
+    // When the node fetch fails the map is BLIND. It keeps the last good
+    // markers (greyed) and says since when and why. It never invents nodes
+    // and never clears the real ones.
+    function showMapBlind(reason) {
+        if (!state.blindSince) state.blindSince = new Date();
+        const b = state.blindSince;
+        const sameDay = b.toDateString() === new Date().toDateString();
+        const since = (sameDay ? '' : b.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ')
+            + b.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+        const held = state.markers ? state.markers.size : 0;
+        let banner = document.getElementById('map-blind-banner');
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.id = 'map-blind-banner';
+            banner.setAttribute('role', 'alert');
+            document.body.appendChild(banner);
+        }
+        banner.textContent = `Map blind since ${since} — ${reason}. `
+            + (held > 0 ? `Showing the last ${held} nodes it saw (greyed); retrying.`
+                        : 'No nodes loaded yet; retrying.');
+        document.body.classList.add('map-blind');
+    }
+
+    function clearMapBlind() {
+        state.blindSince = null;
+        document.body.classList.remove('map-blind');
+        const banner = document.getElementById('map-blind-banner');
+        if (banner) banner.remove();
+    }
+
+    async function refreshNodes() {
+        let failReason = 'no answer from the map server';
+        // 1. Check for embedded data (injected by GTK panel)
+        if (window.meshanchorData) {
+            loadNodes(window.meshanchorData);
+            updateApiStatus(true);
+            return;
+        }
+
+        // 2. Try local API
+        try {
+            const response = await fetch('/api/nodes/geojson');
+            if (response.ok) {
+                loadNodes(await response.json());
+                clearMapBlind();
+                updateApiStatus(true);
+                return;
+            }
+            failReason = `HTTP ${response.status}`;
+            updateApiStatus(false, failReason);
+        } catch (e) {
+            failReason = e.message || 'fetch failed';
+            updateApiStatus(false, failReason);
+        }
+
+        // 3. Check URL params
+        const params = new URLSearchParams(window.location.search);
+        if (params.has('data')) {
+            try {
+                loadNodes(JSON.parse(decodeURIComponent(params.get('data'))));
+                showMapBlind(failReason + ' — showing the ?data= payload from the URL, not live nodes');
+                return;
+            } catch (e) { /* bad data */ }
+        }
+
+        // 4. Demo data, development/preview only, never a fallback.
+        if (params.has('demo')) {
+            loadNodes(DEMO_GEOJSON);
+            showMapBlind(failReason + ' — showing DEMO nodes (?demo=1), not live nodes');
+            return;
+        }
+
+        // 5. The map cannot see. Keep the last good markers on screen (a
+        // blank or invented map would both be lies) and say so.
+        showMapBlind(failReason);
     }
 
     // ============================================
