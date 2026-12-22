@@ -13,10 +13,42 @@ attributes.
 import logging
 import math
 import time
+from typing import Optional
 
 from utils.finite_stamp import finite
 
 logger = logging.getLogger(__name__)
+
+# (key, repr(value)) already warned about: once per bad value, not per call.
+_WARNED_BAD_THRESHOLD: set = set()
+MIN_THRESHOLD_MINUTES = 1 / 60           # below: int(minutes * 60) is a 0 s window
+MAX_THRESHOLD_MINUTES = 365 * 24 * 60    # above: not a window
+
+
+def _usable_minutes(key: str, minutes, default):
+    """``minutes`` if it is a sane number, else ``default``, said once in the
+    journal (hfm #3; port of MeshForge's). The Meshtastic judge runs outside the
+    per-source try blocks, so a typo here ("2h") would otherwise end the collect."""
+    number = finite(minutes)
+    if number is not None and MIN_THRESHOLD_MINUTES <= number <= MAX_THRESHOLD_MINUTES:
+        return minutes
+    mark = (key, repr(minutes)[:80])
+    if mark not in _WARNED_BAD_THRESHOLD:
+        _WARNED_BAD_THRESHOLD.add(mark)
+        logger.warning("map_settings %s=%s is not a number of minutes in [1/60, %d]; "
+                       "using the default %s min", key, mark[1], MAX_THRESHOLD_MINUTES, default)
+    return default
+
+
+def _age_label(heard) -> str:
+    if not heard:
+        return "unknown"
+    age = max(0, int(time.time() - heard))
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if age >= size:
+            return f"{age // size}{unit} ago"
+    return f"{age}s ago"
+
 
 # A last_heard more than this many seconds in the FUTURE is implausible (upstream
 # clock skew / a hostile injected stamp) and must not read as "online". Consumed
@@ -90,16 +122,14 @@ class MapCollectorConfigMixin:
             logger.info(f"RNS cache max age set to {hours} hours")
 
     def get_online_threshold_seconds(self) -> int:
-        """Get online status threshold in seconds.
-
-        Nodes heard within this threshold are considered online.
-        Default: 15 minutes (900 seconds).
+        """The global window, for a source with no window of its own (e.g.
+        MeshCore). Default: 15 minutes. Meshtastic does NOT use it: see
+        get_source_threshold_seconds("meshtastic").
         """
-        if self._settings:
-            minutes = self._settings.get("online_status_threshold_minutes", self.DEFAULT_ONLINE_THRESHOLD_MINUTES)
-        else:
-            minutes = self.DEFAULT_ONLINE_THRESHOLD_MINUTES
-        return int(minutes * 60)
+        key, default = "online_status_threshold_minutes", self.DEFAULT_ONLINE_THRESHOLD_MINUTES
+        settings = getattr(self, "_settings", None)
+        minutes = settings.get(key, default) if settings else default
+        return int(_usable_minutes(key, minutes, default) * 60)
 
     def set_online_threshold_minutes(self, minutes: int) -> None:
         """Set online status threshold in minutes.
@@ -117,12 +147,12 @@ class MapCollectorConfigMixin:
         """Get online threshold for a specific network source.
 
         Per-source thresholds allow different timeout windows per network type:
-        - meshtastic: 15 min (frequent heartbeats)
-        - mqtt: 15 min (real-time broker)
+        - meshtastic: 120 min (firmware's own online window)
+        - mqtt: 15 min (no map consumer: an MQTT marker IS a Meshtastic node)
         - rns: 30 min (announces less frequently)
         - aredn: 60 min (scans are infrequent)
 
-        Falls back to the global online_status_threshold_minutes setting.
+        A source not listed uses DEFAULT_ONLINE_THRESHOLD_MINUTES.
 
         Args:
             source: Network source type ("meshtastic", "mqtt", "rns", "aredn")
@@ -138,11 +168,55 @@ class MapCollectorConfigMixin:
             "aredn": self.DEFAULT_AREDN_THRESHOLD_MINUTES,
         }
         default = defaults.get(source, self.DEFAULT_ONLINE_THRESHOLD_MINUTES)
-        if self._settings:
-            minutes = self._settings.get(key, default)
-        else:
-            minutes = default
-        return int(minutes * 60)
+        settings = getattr(self, "_settings", None)
+        minutes = settings.get(key, default) if settings else default
+        return int(_usable_minutes(key, minutes, default) * 60)
+
+    @staticmethod
+    def _is_meshtastic(props) -> bool:
+        return isinstance(props, dict) and props.get("network") == "meshtastic"
+
+    def _heard_epoch(self, stamp) -> float:
+        """``stamp`` as an epoch a node can have been heard at, else 0.0 (not a
+        time, or in the future; milliseconds land there too)."""
+        heard = self._coerce_epoch(stamp)
+        return heard if 0 < heard <= time.time() + _ONLINE_FUTURE_SKEW_TOLERANCE_S else 0.0
+
+    def _merge_heard(self, held, other) -> None:
+        """Two sources know one Meshtastic node: ``held`` keeps the freshest
+        valid heard time. Other networks keep first-source-wins."""
+        if self._is_meshtastic(held) and self._is_meshtastic(other):
+            heard = self._heard_epoch(other.get("last_heard"))
+            if heard > self._heard_epoch(held.get("last_heard")):
+                held["last_heard"] = heard
+
+    def _judge_meshtastic(self, props) -> Optional[bool]:
+        """THE map's verdict on a Meshtastic node: heard within the 2 h window?
+        None = no verdict (another network, or no heard time of its own).
+
+        Reads ``last_heard`` only; ``last_seen`` is a label, and in the
+        gateway's records a merge stamp. The epoch judged is left in
+        ``last_heard`` (an impossible one is removed), so the page, the age
+        filter and the replay cache read the same time."""
+        if not self._is_meshtastic(props) or not props.get("last_heard"):
+            return None
+        heard = self._heard_epoch(props["last_heard"])
+        if not heard:
+            del props["last_heard"]
+            return False
+        props["last_heard"] = heard
+        return self._is_node_online(heard, source="meshtastic")
+
+    def _rejudge_meshtastic(self, nodes) -> None:
+        """The one seam: each source judged ``is_online`` by its own window (or
+        not at all); re-judge every Meshtastic node by the map's. No heard time
+        is never online: a cache or a claim is not evidence. ``last_seen`` is
+        rewritten from the same time, so the page cannot say "0s ago" beside
+        "Not heard in 2 h"."""
+        for props in nodes:
+            if self._is_meshtastic(props):
+                props["is_online"] = bool(self._judge_meshtastic(props))
+                props["last_seen"] = _age_label(props.get("last_heard"))
 
     @staticmethod
     def _coerce_epoch(v) -> float:

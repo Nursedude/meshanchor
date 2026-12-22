@@ -2474,6 +2474,23 @@
     // Node Rendering
     // ============================================
 
+    // "2 h" from the window the server judged Meshtastic nodes by; null = not sent.
+    function meshtasticWindowText() {
+        const g = state.currentGeoJSON && state.currentGeoJSON.properties;
+        const m = g ? g.meshtastic_online_window_minutes : null;
+        if (typeof m !== 'number' || !isFinite(m) || m <= 0) return null;
+        return (m % 60 === 0) ? (m / 60) + ' h' : m + ' min';
+    }
+
+    // Names the window for Meshtastic only: this box's other windows are not sent.
+    function nodeStatusText(props) {
+        const w = props.network === 'meshtastic' ? meshtasticWindowText() : null;
+        if (!w) return props.is_online ? 'Online' : 'Offline';
+        // a replayed node can be inside the window, but this is not live data
+        const cached = props.last_seen === 'cached' ? ' (cached)' : '';
+        return (props.is_online ? 'Online · heard ≤ ' : 'Not heard in ') + w + cached;
+    }
+
     function getNodeColor(props) {
         if (props.network === 'aredn') return props.is_online ? '#ff7043' : '#4a2010';
         if (props.network === 'rns') return props.is_online ? '#26c6da' : '#1a3a40';
@@ -2625,7 +2642,7 @@
                 <div class="info-grid">
                     <div class="info-label">Status</div>
                     <div class="info-value ${props.is_online ? 'status-online' : 'status-offline'}">
-                        ${props.is_online ? '● Online' : '○ Offline'}
+                        ${props.is_online ? '● ' : '○ '}${nodeStatusText(props)}
                     </div>
                     ${props.role ? `<div class="info-label">Role</div><div class="info-value">${props.role}</div>` : ''}
                     ${props.is_gateway ? `<div class="info-label">Type</div><div class="info-value status-gateway">Gateway</div>` : ''}
@@ -4908,7 +4925,7 @@
         badge.textContent = (props.network || 'meshtastic').toUpperCase();
 
         const status = document.getElementById('card-status');
-        status.textContent = props.is_online ? 'Online' : 'Offline';
+        status.textContent = nodeStatusText(props);
         status.className = 'value ' + (props.is_online ? 'online' : 'offline');
 
         document.getElementById('card-last-seen').textContent = props.last_seen || '--';

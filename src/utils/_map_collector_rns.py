@@ -311,6 +311,10 @@ class RNSDataCollectorMixin:
             is_gateway=node.get("is_gateway", False),
             via_mqtt=node.get("via_mqtt", False),
             last_seen=node.get("last_seen", ""),
+            # The gateway's real heard time. A file without the key predates it
+            # and is NOT read as heard at last_seen, which may be a mere stamp.
+            last_heard=(node.get("last_heard")
+                        if node.get("network", "meshtastic") == "meshtastic" else None),
         )
 
     def _rns_cache_to_feature(self, node: Dict) -> Optional[Dict]:

@@ -65,6 +65,13 @@ from utils.aredn import AREDNScanner, AREDNClient
 _RNS, _HAS_RNS = safe_import('RNS')
 _msgpack, _HAS_MSGPACK = safe_import('msgpack')
 
+#: A Meshtastic node is "online" if heard within this window: FIRMWARE'S rule,
+#: v2.7.26.54e0d8d src/mesh/NodeDB.cpp:1692
+#:     #define NUM_ONLINE_SECS (60 * 60 * 2) // 2 hrs to consider someone offline
+#: Healthy nodes broadcast every 15 min - 3 h; a 15-min window drew them offline
+#: in between. MeshForge's map has the same constant; change both or neither.
+FIRMWARE_ONLINE_WINDOW_S = 60 * 60 * 2
+
 
 # Last-known cache (single owner, throttled save, witness): _map_last_known_cache.
 # Port of MeshForge 117aed9d (2026-12-02).
@@ -94,7 +101,10 @@ class MapDataCollector(
     Settings (in ~/.config/meshanchor/map_settings.json):
     - node_cache_max_age_hours: Max age for node_cache.json (default: 48)
     - rns_cache_max_age_hours: Max age for RNS temp cache (default: 1)
-    - online_status_threshold_minutes: Minutes since lastHeard to consider online (default: 15)
+    - meshtastic_threshold_minutes: Minutes since heard to call a Meshtastic
+      node online (default: 120 = firmware)
+    - online_status_threshold_minutes: Same, for a source with no window of its
+      own; Meshtastic, RNS and AREDN have theirs (default: 15)
     """
 
     # Default cache ages in hours
@@ -102,8 +112,8 @@ class MapDataCollector(
     DEFAULT_RNS_CACHE_MAX_AGE_HOURS = 24  # Increased from 1 hour
     DEFAULT_ONLINE_THRESHOLD_MINUTES = 15
     # Per-source online thresholds (minutes) — configurable via map_settings.json
-    DEFAULT_MESHTASTIC_THRESHOLD_MINUTES = 15
-    DEFAULT_MQTT_THRESHOLD_MINUTES = 15
+    DEFAULT_MESHTASTIC_THRESHOLD_MINUTES = FIRMWARE_ONLINE_WINDOW_S // 60
+    DEFAULT_MQTT_THRESHOLD_MINUTES = 15  # no map consumer: MQTT markers are Meshtastic nodes
     DEFAULT_RNS_THRESHOLD_MINUTES = 30   # RNS announces less frequently
     DEFAULT_AREDN_THRESHOLD_MINUTES = 60  # AREDN scans are infrequent
     # Periodic background refresh — without this, _collect_locked() runs
@@ -158,7 +168,8 @@ class MapDataCollector(
 
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._cache_file = self._cache_dir / "map_nodes.geojson"
-        self._last_known = LastKnownCache(self._cache_file, persist=persist_cache)
+        self._last_known = LastKnownCache(self._cache_file, persist=persist_cache,
+                                          judge=self._judge_meshtastic)
         self._last_collect: Optional[float] = None
         self._cached_geojson: Optional[Dict] = None
         # Serializes expensive collect() runs when ThreadingHTTPServer
@@ -217,7 +228,10 @@ class MapDataCollector(
                 # Drives the periodic _collect_locked() heartbeat — see
                 # DEFAULT_PERIODIC_REFRESH_SECONDS comment for the why.
                 "periodic_refresh_seconds": self.DEFAULT_PERIODIC_REFRESH_SECONDS,
-            }
+            },
+            # The default before firmware's window (2026-12-21); a file any
+            # save() ever touched carries it. A chosen value (not 15) stays.
+            stale_defaults={"meshtastic_threshold_minutes": [15]},
         )
 
         # Daemon /radio HTTP cache — see _fetch_daemon_radio_state.
@@ -451,9 +465,7 @@ class MapDataCollector(
         if self._meshtastic_enabled:
             tcp_features = self._tag_source_origin(self._collect_meshtasticd(), "local_radio")
             for f in tcp_features:
-                fid = (f.get("properties") or {}).get("id", "") if isinstance(f, dict) else ""
-                if fid:
-                    features[fid] = f
+                self._place(features, f, replace=True)
 
             # Source 1.5: Direct USB radio — ONLY when meshtasticd is genuinely
             # ABSENT (usb-direct mode). Gating on `not tcp_features` alone was a
@@ -467,9 +479,7 @@ class MapDataCollector(
             if not tcp_features and not self._meshtasticd_present():
                 direct_radio_features = self._tag_source_origin(self._collect_direct_radio(), "local_radio")
                 for f in direct_radio_features:
-                    fid = (f.get("properties") or {}).get("id", "") if isinstance(f, dict) else ""
-                    if fid:
-                        features[fid] = f
+                    self._place(features, f, replace=True)
         else:
             # Meshtastic disabled by deployment profile — skip TCP + direct USB polls
             tcp_features = []
@@ -489,9 +499,7 @@ class MapDataCollector(
         # Source 3: Node tracker cache files (locally-cached, replayed on cold start)
         tracker_features = self._tag_source_origin(self._collect_node_tracker(), "node_tracker")
         for f in tracker_features:
-            fid = (f.get("properties") or {}).get("id", "") if isinstance(f, dict) else ""
-            if fid and fid not in features:
-                features[fid] = f
+            self._place(features, f)
 
         # Source 4: AREDN mesh network
         aredn_features = self._tag_source_origin(self._collect_aredn(), "aredn_local")
@@ -531,11 +539,18 @@ class MapDataCollector(
                 strip_radio_stamp(self._collect_meshforge_maps()), "external_maps"
             )
             for f in meshforge_maps_features:
-                fid = (f.get("properties") or {}).get("id", "") if isinstance(f, dict) else ""
-                if fid and fid not in features:
-                    features[fid] = f
+                props = f.get("properties") if isinstance(f, dict) else None
+                if self._is_meshtastic(props) and not props.get("last_heard"):
+                    # this aggregate sends the heard epoch as `last_seen`
+                    props["last_heard"] = self._coerce_epoch(props.get("last_seen")) or None
+                self._place(features, f)
         else:
             meshforge_maps_features = []
+
+        # Every live source is in and merged: one window for Meshtastic nodes,
+        # whichever path they came by. The replay below judges its own.
+        self._rejudge_meshtastic(f.get("properties") for f in features.values())
+        self._rejudge_meshtastic(self._nodes_without_position)
 
         # Source 7: Last-known cache (fill gaps). node_tracker tier — the
         # cache is whatever this box has previously seen locally.
@@ -568,6 +583,9 @@ class MapDataCollector(
                 "nodes_without_position": self._nodes_without_position,
                 "nodes_without_position_count": len(self._nodes_without_position),
                 "online_threshold_minutes": self.get_online_threshold_seconds() // 60,
+                # the window that judged every Meshtastic node; the page names it
+                "meshtastic_online_window_minutes":
+                    self.get_source_threshold_seconds("meshtastic") // 60,
             }
         }
 
@@ -1285,24 +1303,33 @@ class MapDataCollector(
             "properties": props,
         }
 
+    def _place(self, features: Dict[str, Dict], f: Dict, replace: bool = False) -> None:
+        """Add a source's feature. First source wins (``replace``: this one
+        does), except a Meshtastic node's heard time: the freshest wins."""
+        props = (f.get("properties") or {}) if isinstance(f, dict) else {}
+        fid = props.get("id", "")
+        if not fid:
+            return
+        held = features.get(fid)
+        if held is None:
+            features[fid] = f
+        elif replace:
+            self._merge_heard(props, held["properties"])
+            features[fid] = f
+        else:
+            self._merge_heard(held["properties"], props)
+
     def _merge_feature(self, existing: Dict, new: Dict) -> None:
         """Merge new feature data into existing.
 
-        - For is_online/last_heard: most recent last_heard wins (freshest data
-          determines online status). This prevents stale sources from overriding
-          accurate status.
+        - last_heard: the freshest valid one wins (_merge_heard); is_online is
+          judged from it once every source is in (_rejudge_meshtastic).
         - For other properties: prefer non-null values (fill gaps).
         """
         new_props = new["properties"]
         ex_props = existing["properties"]
 
-        # Handle is_online via most-recent last_heard
-        new_lh = new_props.get("last_heard", 0) or 0
-        ex_lh = ex_props.get("last_heard", 0) or 0
-        if new_lh > ex_lh:
-            ex_props["last_heard"] = new_lh
-            if "is_online" in new_props:
-                ex_props["is_online"] = new_props["is_online"]
+        self._merge_heard(ex_props, new_props)
 
         # Merge other properties (prefer non-null to fill gaps)
         for key, value in new_props.items():

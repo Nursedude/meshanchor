@@ -24,7 +24,7 @@ from .node_models import (
     Position, PKIKeyState, PKIStatus,
     AirQualityMetrics, HealthMetrics, DetectionSensor,
     SignalSample, Telemetry, UnifiedNode,
-    NODE_STATE_AVAILABLE, RNS_SERVICES_AVAILABLE
+    NODE_STATE_AVAILABLE, RNS_SERVICES_AVAILABLE, valid_heard
 )
 
 from utils.boundary_timing import call_boundary
@@ -712,6 +712,13 @@ class UnifiedNodeTracker:
         if new.meshcore_hops is not None:
             existing.meshcore_hops = new.meshcore_hops
 
+        # Freshest real hearing wins, whatever the status rule below decides. A
+        # held time that is no longer valid (the clock was ahead when it was
+        # taken) must not win for ever.
+        new_heard = valid_heard(new.last_heard)
+        if new_heard is not None and new_heard > (valid_heard(existing.last_heard) or 0):
+            existing.last_heard = new_heard
+
         # Update status
         existing.is_gateway = existing.is_gateway or new.is_gateway
         # Only mark as online if the incoming data is fresh (within threshold)
@@ -939,6 +946,9 @@ class UnifiedNodeTracker:
                     meshcore_pubkey=node_data.get('meshcore_pubkey'),
                     meshcore_role=node_data.get('meshcore_role'),
                     meshcore_hops=node_data.get('meshcore_hops'),
+                    # Absent in a file from before 2026-12-21: stays None, never
+                    # guessed from last_seen (it may be a sweep's stamp).
+                    last_heard=node_data.get('last_heard'),
                 )
                 # Restore first_seen ("known since" must survive a restart);
                 # __post_init__ stamps now() when absent.
@@ -1123,6 +1133,12 @@ class UnifiedNodeTracker:
                     "last_seen": node.get_age_string(),
                 }
             }
+            heard = valid_heard(node.last_heard)
+            if node.network == "meshtastic" and heard is not None:
+                # The map judges a Meshtastic node by this and firmware's 2 h
+                # window, not by last_seen and this tracker's. Meshtastic only:
+                # the map's max_age_days filter also reads this key.
+                feature["properties"]["last_heard"] = heard
             features.append(feature)
 
         return {

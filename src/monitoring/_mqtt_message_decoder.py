@@ -23,6 +23,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
+from gateway.wire_ids import wire_node_num
 from monitoring.mqtt_subscriber import (
     MQTTMessage,
     MQTTNode,
@@ -105,6 +106,19 @@ class MQTTMessageDecoderMixin:
         elif msg_type == "text":
             self._handle_text_message(data)
 
+        # Last: the handlers above create the node on its first message.
+        self._mark_heard(data.get("from"))
+
+    def _mark_heard(self, from_num: Any) -> None:
+        """A message whose wire ``from`` is this node was just received. The
+        one writer of ``MQTTNode.last_heard``. Marks a tracked node only, never
+        mints one; no ``sender`` fallback (that is the radio that uplinked it)."""
+        node_id = wire_node_num(from_num)
+        with self._nodes_lock:
+            node = self._nodes.get(node_id)
+            if node is not None:
+                node.last_heard = time.time()
+
     def _handle_encrypted_message(self, topic: str, payload: bytes) -> None:
         """Handle encrypted message - track node existence and optionally decrypt."""
         # Topic format: msh/US/2/e/LongFast/!abcd1234
@@ -136,6 +150,7 @@ class MQTTMessageDecoderMixin:
                 return
 
             self._ensure_node(sender_id)
+            self._mark_heard(sender_num)    # the decrypted packet's own `from`
 
             msg = MQTTMessage(
                 message_id=str(result.get("packet_id", "")),

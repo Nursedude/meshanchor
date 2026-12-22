@@ -59,7 +59,8 @@ class SettingsManager:
         self,
         name: str,
         defaults: Optional[Dict[str, Any]] = None,
-        config_dir: Optional[Path] = None
+        config_dir: Optional[Path] = None,
+        stale_defaults: Optional[Dict[str, List[Any]]] = None,
     ):
         """Initialize settings manager.
 
@@ -67,9 +68,15 @@ class SettingsManager:
             name: Settings file name (without .json extension)
             defaults: Default values dictionary
             config_dir: Optional custom config directory
+            stale_defaults: key -> values that USED to be its default. save()
+                writes every default into the file, so an old default sits there
+                looking like a choice; load() ignores a saved value on this list
+                and the current default applies. Load never rewrites the file
+                (MeshForge's twin does; the next save() here drops it).
         """
         self._name = name
         self._defaults = defaults or {}
+        self._stale_defaults = stale_defaults or {}
         self._config_dir = config_dir or CONFIG_DIR
         self._settings_file = self._config_dir / f"{name}.json"
         self._settings: Dict[str, Any] = {}
@@ -97,6 +104,12 @@ class SettingsManager:
                         logger.info(f"Empty settings file {self._settings_file}, using defaults")
                     else:
                         saved = json.loads(content)
+                        for key, stale in self._stale_defaults.items():
+                            if key in saved and saved[key] in stale:
+                                old = saved.pop(key)
+                                logger.info(
+                                    f"{self._name}.{key}: ignoring saved old default "
+                                    f"{old!r}, using {self._defaults.get(key)!r}")
                         self._settings.update(saved)
             except json.JSONDecodeError as e:
                 logger.warning(f"Corrupted settings in {self._settings_file}: {e}")

@@ -105,6 +105,10 @@ class MQTTNode:
     snr: Optional[float] = None
     rssi: Optional[int] = None
     last_seen: datetime = field(default_factory=datetime.now)
+    # Epoch a message FROM this node was received (_mark_heard is the only
+    # writer). NOT last_seen, which any mention moves: an uplinker's id, a
+    # nodeinfo payload, a relay guessed from one id byte. None = never.
+    last_heard: Optional[float] = None
     via_mqtt: bool = True
     hop_start: Optional[int] = None
     hops_away: Optional[int] = None
@@ -925,6 +929,9 @@ class MQTTNodelessSubscriber(MQTTMessageDecoderMixin):
                         "iaq": node.iaq,
                     }
                 }
+                if node.last_heard is not None:
+                    # what the map judges online from; absent = not known heard
+                    feature["properties"]["last_heard"] = node.last_heard
                 features.append(feature)
 
         return {"type": "FeatureCollection", "features": features}

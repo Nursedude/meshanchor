@@ -17,7 +17,7 @@ Expects on the host class:
 - self._is_node_online(last_heard, source): online status check
 - self.get_meshtasticd_host() / .get_meshtasticd_port()
 - self.get_meshtasticd_tcp_collect_timeout_seconds()
-- self.get_online_threshold_seconds()
+- self.get_source_threshold_seconds(source)
 - self._nodes_without_position: List[Dict] (mutable, extended)
 - self._total_nodes_seen: int (mutable counter)
 """
@@ -291,7 +291,7 @@ class MeshtasticDataCollectorMixin:
         if hasattr(interface, 'nodes') and interface.nodes:
             now = time.time()
             self_id = self._own_node_id(interface)
-            online_threshold = self.get_online_threshold_seconds()
+            online_threshold = self.get_source_threshold_seconds("meshtastic")
             total = len(interface.nodes)
             for node_id, node_data in interface.nodes.items():
                 feature = self._parse_tcp_node(node_id, node_data, now, online_threshold)
@@ -474,7 +474,7 @@ class MeshtasticDataCollectorMixin:
         return features
 
     def _parse_tcp_node(self, node_id: str, data: dict, now: float,
-                        online_threshold_seconds: int = 900) -> Optional[Dict]:
+                        online_threshold_seconds: Optional[int] = None) -> Optional[Dict]:
         """Parse a single node from the TCP interface nodes dict.
 
         Handles both float (latitude) and integer (latitudeI) coordinate formats.
@@ -483,7 +483,8 @@ class MeshtasticDataCollectorMixin:
             node_id: The node ID string
             data: Raw node data from meshtastic interface
             now: Current timestamp
-            online_threshold_seconds: Consider online if heard within this many seconds
+            online_threshold_seconds: Consider online if heard within this many
+                seconds (default: the map's Meshtastic window)
         """
         position = data.get('position', {})
         if not position:
@@ -521,8 +522,11 @@ class MeshtasticDataCollectorMixin:
             last_heard = 0
             age_seconds = None
 
+        if online_threshold_seconds is None:
+            online_threshold_seconds = self.get_source_threshold_seconds("meshtastic")
+        # strict, as _is_node_online: one rule at the edge
         is_online = (age_seconds is not None
-                     and age_seconds <= online_threshold_seconds)
+                     and age_seconds < online_threshold_seconds)
 
         # Format last_seen as human-readable
         if age_seconds is not None:
@@ -571,7 +575,7 @@ class MeshtasticDataCollectorMixin:
         )
 
     def _extract_node_info_without_position(self, node_id: str, data: dict, now: float,
-                                            online_threshold_seconds: int = 900) -> Optional[Dict]:
+                                            online_threshold_seconds: Optional[int] = None) -> Optional[Dict]:
         """Extract basic info for a node that has no valid GPS position.
 
         Returns a dict with id, name, last_seen, etc. for display in a table/list.

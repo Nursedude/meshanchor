@@ -12,6 +12,7 @@ from datetime import datetime
 from enum import Enum
 from typing import List, Optional, Any, Tuple, TYPE_CHECKING
 
+from utils.finite_stamp import finite
 from utils.safe_import import safe_import
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,17 @@ MESHTASTIC_ONLINE_THRESHOLD_S = 900
 # (RTC-less Pis, NTP steps, a hostile sender). Treat it as "unknown, heard now"
 # rather than letting (now - lastHeard) go negative → "online forever".
 _LASTHEARD_FUTURE_SKEW_S = 120
+
+
+def valid_heard(stamp: Any) -> Optional[float]:
+    """``stamp`` as an epoch if it can be the time a node was heard, else None:
+    absent, 0, not a number, or in the future (milliseconds land there too)."""
+    heard = finite(stamp)
+    if heard is None or heard <= 0 \
+            or heard > datetime.now().timestamp() + _LASTHEARD_FUTURE_SKEW_S:
+        return None
+    return heard
+
 
 # Import node state machine (optional - graceful fallback)
 (_NodeState, _NodeStateMachine, _NodeStateConfig,
@@ -477,6 +489,11 @@ class UnifiedNode:
     is_local: bool = False  # Is this our own node
     last_seen: Optional[datetime] = None
     first_seen: Optional[datetime] = None
+    # Meshtastic: epoch the node was really HEARD, from the radio's own
+    # lastHeard or a packet we received. NOT last_seen, which also means "merged
+    # just now" (a connect sweep stamps it on nodes nobody heard). None = no
+    # known hearing. Read by the map; nothing here decides online from it.
+    last_heard: Optional[float] = None
 
     # Relay tracking (Meshtastic 2.6+)
     discovered_via_relay: bool = False  # Node discovered by seeing it relay packets
@@ -526,6 +543,10 @@ class UnifiedNode:
             from .node_state import NodeStateMachine, NodeState
             initial = NodeState.DISCOVERED if self.is_online else NodeState.STALE_CACHE
             self._state_machine = NodeStateMachine(initial_state=initial)
+
+    def mark_heard(self):
+        """A packet from this node was received just now."""
+        self.last_heard = datetime.now().timestamp()
 
     def update_seen(self):
         """Update last seen timestamp and state machine"""
@@ -792,6 +813,7 @@ class UnifiedNode:
             "is_local": self.is_local,
             "last_seen": self.last_seen.isoformat() if self.last_seen else None,
             "last_seen_ago": self.get_age_string(),
+            "last_heard": self.last_heard,
             "first_seen": self.first_seen.isoformat() if self.first_seen else None,
             "hardware_model": self.hardware_model,
             "firmware_version": self.firmware_version,
@@ -888,6 +910,7 @@ class UnifiedNode:
         # staleness guard (which keys off new.last_seen) then never preserved the
         # old status — a fleet-wide false "online / 0s ago" claim across
         # get_online_nodes/get_stats/to_geojson (honest_failure_modes #1).
+        node.last_heard = valid_heard(mesh_node.get('lastHeard'))
         last_heard = mesh_node.get('lastHeard') or 0
         if last_heard:
             age = datetime.now().timestamp() - last_heard

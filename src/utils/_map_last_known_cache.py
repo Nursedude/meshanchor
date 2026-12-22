@@ -2,6 +2,8 @@
 
 A FALLBACK: ``MapDataCollector`` reads it only when every other source came
 back empty, and ``load`` marks anything older than 15 min offline/"cached".
+Except a Meshtastic node that carries its own heard time: that is judged by the
+map's 2 h window (``judge``) at any cache age, and still marked "cached".
 
 Ported from MeshForge 117aed9d. MA's own number — MEASURED 2026-12-09 on
 meshanchor-server (/proc/<pid>/io, 7h24m): the map service wrote ~17.6 GB/day,
@@ -45,7 +47,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +57,8 @@ CACHE_SAVE_MIN_INTERVAL_S = 30 * 60
 
 #: ``load`` ignores a disk cache older than this (the file's mtime).
 CACHE_MAX_AGE_S = 86400
-#: ``load`` marks entries offline/"cached" past this age.
+#: ``load`` marks entries "cached" past this age, and offline unless ``judge``
+#: has a verdict of its own.
 CACHE_ONLINE_AGE_S = 900
 
 #: A temp older than this is a dead write, not one in flight (a write takes
@@ -70,8 +73,12 @@ _wall = time.time
 class LastKnownCache:
     """Load / throttled single-owner save of the last-known FeatureCollection."""
 
-    def __init__(self, path: Path, persist: bool = False):
+    def __init__(self, path: Path, persist: bool = False,
+                 judge: Optional[Callable[[Dict], Optional[bool]]] = None):
+        """``judge(props)``: online verdict from the entry's own heard time, or
+        None when it has none to give (the file's age decides, as before)."""
         self.path = path
+        self._judge = judge
         self.persist = persist
         self._latest: Optional[Dict] = None
         self._latest_mono: Optional[float] = None
@@ -86,7 +93,7 @@ class LastKnownCache:
     # ── read ────────────────────────────────────────────────────────────
     def load(self) -> List[Dict]:
         """Last-known features: this process's latest snapshot if it holds
-        one, else the disk file. Entries older than 15 min read offline.
+        one, else the disk file. Online/offline per ``_mark``.
         Always a COPY — the held snapshot is the live published one."""
         if self._latest is not None:
             age = self._held_age()
@@ -113,12 +120,18 @@ class LastKnownCache:
         """Seconds since the held snapshot was collected (monotonic)."""
         return max(0.0, _monotonic() - self._latest_mono)
 
-    @staticmethod
-    def _mark(features: List[Dict], age: float) -> List[Dict]:
-        if age > CACHE_ONLINE_AGE_S:
-            for feature in features:
-                feature["properties"]["is_online"] = False
-                feature["properties"]["last_seen"] = "cached"
+    def _mark(self, features: List[Dict], age: float) -> List[Dict]:
+        old = age > CACHE_ONLINE_AGE_S
+        for feature in features:
+            props = feature["properties"]
+            # before last_seen is overwritten: the judge may read it
+            verdict = self._judge(props) if self._judge else None
+            if verdict is not None:
+                props["is_online"] = verdict
+            elif old:
+                props["is_online"] = False
+            if old:
+                props["last_seen"] = "cached"
         return features
 
     # ── write ───────────────────────────────────────────────────────────
