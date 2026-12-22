@@ -32,6 +32,7 @@ from datetime import datetime
 logger = logging.getLogger(__name__)
 
 # --- Optional dependencies (safe_import) ---
+from utils.hop_header import hop_field, packet_hops
 from utils.safe_import import safe_import
 
 create_local_subscriber, _HAS_MQTT_SUBSCRIBER = safe_import(
@@ -454,10 +455,10 @@ class MessageListener:
         snr = packet.get('rxSnr')
         rssi = packet.get('rxRssi')
 
-        # Hop info
-        hop_start = packet.get('hopStart', 0)
-        hop_limit = packet.get('hopLimit', 0)
-        hops_away = hop_start - hop_limit if hop_start else 0
+        # Hop info — None = UNKNOWN, never 0 (0 means "heard direct"; MAP-H H16).
+        hop_start = hop_field(packet.get('hopStart'))
+        hop_limit = hop_field(packet.get('hopLimit', 0))   # absent = wire 0
+        hops_away = packet_hops(packet)
 
         # Relay tracking (Meshtastic 2.6+)
         relay_node = packet.get('relayNode')  # Last byte of relay node ID

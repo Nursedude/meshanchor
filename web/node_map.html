@@ -462,6 +462,12 @@
         /* Update indicator - positioned below Leaflet zoom controls */
         .map-blind .leaflet-marker-pane,
         .map-blind .leaflet-overlay-pane { filter: grayscale(1) opacity(0.55); }
+        #map-gap-notice {
+            position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%);
+            z-index: 1500; max-width: calc(100% - 32px);
+            background: #2a2416; color: #ffe0b2; border: 1px solid #a1762b;
+            padding: 6px 12px; border-radius: 6px; font-size: 12px;
+        }
         #map-blind-banner {
             position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
             z-index: 2000; max-width: calc(100% - 32px);
@@ -2061,7 +2067,7 @@
 
         // Tooltip on hover
         node.append('title')
-            .text(d => `${d.name}\nNetwork: ${d.network}\nStatus: ${d.isOnline ? 'Online' : 'Offline'}${d.snr ? '\nSNR: ' + d.snr + ' dB' : ''}${d.battery ? '\nBattery: ' + d.battery + '%' : ''}`);
+            .text(d => `${d.name}\nNetwork: ${d.network}\nStatus: ${d.isOnline ? 'Online' : 'Offline'}${d.snr ? '\nSNR: ' + d.snr + ' dB' : ''}${d.battery !== null && d.battery !== undefined ? '\nBattery: ' + batteryText(d.battery) : ''}`);
 
         // Simulation tick
         state.topology.on('tick', () => {
@@ -2538,6 +2544,13 @@
         });
     }
 
+    // 101 is the firmware's "powered" flag, and a board with no USB sense also
+    // sends it for a full cell (src/utils/battery_level.py says the same words).
+    function batteryText(b) {
+        if (typeof b !== 'number' || !Number.isFinite(b)) return '--';
+        return b > 100 ? 'Powered or full' : Math.max(0, b) + '%';
+    }
+
     function createPopupContent(props, coords) {
         const badgeClass = props.network === 'both' ? 'badge-both' :
                           props.network === 'rns' ? 'badge-rns' :
@@ -2565,8 +2578,8 @@
                 <div class="info-label">Battery</div>
                 <div class="info-value">
                     <div class="battery-indicator">
-                        <div class="battery-icon"><div class="battery-fill" style="width:${props.battery}%;background:${battColor}"></div></div>
-                        <span>${props.battery}%</span>
+                        <div class="battery-icon"><div class="battery-fill" style="width:${Math.min(100, Math.max(0, Number(props.battery) || 0))}%;background:${battColor}"></div></div>
+                        <span>${batteryText(props.battery)}</span>
                     </div>
                 </div>`;
         }
@@ -2692,6 +2705,7 @@
         const props = geojson.properties || {};
         const totalSeen = props.total_nodes || geojson.features.length;
         const noGpsCount = props.nodes_without_position_count || 0;
+        showSourceGaps(props.source_gaps);
 
         // Store nodes without position for display
         state.nodesWithoutPosition = props.nodes_without_position || [];
@@ -3554,6 +3568,29 @@
             + (held > 0 ? `Showing the last ${held} nodes it saw (greyed); retrying.`
                         : 'No nodes loaded yet; retrying.');
         document.body.classList.add('map-blind');
+    }
+
+    // One source could not be read; the others are live. Say which nodes may be
+    // missing, so "not on the map" is not read as "not there".
+    function sourceGapText(gaps) {
+        const names = {meshforge_maps: 'the shared map', aredn: 'AREDN'};
+        const list = (Array.isArray(gaps) ? gaps : []).filter(g => g && g.source);
+        if (!list.length) return '';
+        return 'Some nodes may be missing: ' + list.map(g =>
+            `${names[g.source] || g.source} (${g.reason || 'reason unknown'})`).join('; ');
+    }
+
+    function showSourceGaps(gaps) {
+        const text = sourceGapText(gaps);
+        let el = document.getElementById('map-gap-notice');
+        if (!text) { if (el) el.remove(); return; }
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'map-gap-notice';
+            el.setAttribute('role', 'status');
+            document.body.appendChild(el);
+        }
+        el.textContent = text;
     }
 
     function clearMapBlind() {
@@ -4930,7 +4967,7 @@
 
         document.getElementById('card-last-seen').textContent = props.last_seen || '--';
         document.getElementById('card-snr').textContent = props.snr !== null ? `${props.snr} dB` : '--';
-        document.getElementById('card-battery').textContent = props.battery !== null ? `${props.battery}%` : '--';
+        document.getElementById('card-battery').textContent = batteryText(props.battery);
         document.getElementById('card-hardware').textContent = props.hardware || '--';
         document.getElementById('card-role').textContent = props.role || '--';
 

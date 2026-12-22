@@ -486,6 +486,7 @@ class UnifiedNodeTracker:
 
             self._mark_cache_dirty()
             self._notify_callbacks("update", node)
+            held_hops = self._nodes[node.id].hops   # this packet may not say
 
         # Add topology edge for Meshtastic nodes (outside lock to avoid deadlock)
         # This ensures Meshtastic nodes appear in the D3.js topology graph
@@ -494,7 +495,7 @@ class UnifiedNodeTracker:
                 self._network_topology.add_edge(
                     source_id="local",
                     dest_id=node.id,
-                    hops=node.hops or 0,
+                    hops=held_hops,
                     snr=node.snr,
                     rssi=node.rssi,
                 )
@@ -1283,7 +1284,7 @@ class UnifiedNodeTracker:
                     source_id="local",
                     dest_id=node_id,
                     dest_hash=dest_hash,
-                    hops=node.hops or 0,
+                    hops=node.hops,
                 )
 
             service_desc = f"[{node.service_type}]" if node.service_type else ""

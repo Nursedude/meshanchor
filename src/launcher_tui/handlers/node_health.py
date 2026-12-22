@@ -9,6 +9,7 @@ import time
 
 from backend import clear_screen
 from handler_protocol import BaseHandler
+from utils.battery_level import battery_text, is_powered_flag
 from utils.safe_import import safe_import
 
 logger = logging.getLogger(__name__)
@@ -169,11 +170,11 @@ class NodeHealthHandler(BaseHandler):
         for node_id, data in nodes.items():
             battery_pct = data.get('battery_level')
             voltage = data.get('voltage')
-            if battery_pct is not None:
+            if battery_pct is not None and not is_powered_flag(battery_pct):
                 predictor.record_battery(node_id, battery_pct, voltage=voltage)
 
-        print(f"  {'Node':<16} {'Battery':>8} {'Voltage':>8} {'Drain Rate':>11} {'Critical In':>12} {'Status':<12}")
-        print(f"  {'-'*71}")
+        print(f"  {'Node':<16} {'Battery':>16} {'Voltage':>8} {'Drain Rate':>11} {'Critical In':>12} {'Status':<12}")
+        print(f"  {'-'*79}")
 
         for node_id, data in nodes.items():
             battery_pct = data.get('battery_level')
@@ -181,7 +182,11 @@ class NodeHealthHandler(BaseHandler):
             name = data.get('short_name', node_id[:12])
 
             if battery_pct is None:
-                print(f"  {name:<16} {'---':>8}")
+                print(f"  {name:<16} {'---':>16}")
+                continue
+            if is_powered_flag(battery_pct):   # not a percent: nothing to forecast
+                v_str = f"{voltage:.2f}V" if voltage else "---"
+                print(f"  {name:<16} {battery_text(battery_pct):>16} {v_str:>8}")
                 continue
 
             forecast = predictor.get_battery_forecast(node_id)
@@ -216,7 +221,7 @@ class NodeHealthHandler(BaseHandler):
                 status = "SHUTDOWN RISK"
 
             v_str = f"{voltage:.2f}V" if voltage else "---"
-            print(f"  {name:<16} {color}{battery_pct:>6.1f}%\033[0m {v_str:>8} {drain_str:>11} {crit_str:>12} {status:<12}")
+            print(f"  {name:<16} {color}{battery_pct:>15.1f}%\033[0m {v_str:>8} {drain_str:>11} {crit_str:>12} {status:<12}")
 
         recs = predictor.get_maintenance_recommendations()
         if recs:

@@ -46,6 +46,7 @@ except ImportError:
     def broadcast_message(*args, **kwargs):
         pass
 from utils.boundary_timing import timed_boundary
+from utils.hop_header import packet_hops
 from utils.safe_import import safe_import
 from utils.service_check import check_service
 from utils.tx_guard import (
@@ -477,7 +478,7 @@ class MeshtasticHandler(BaseMessageHandler):
                 node = UnifiedNode.from_meshtastic({
                     'num': int(from_id[1:], 16),   # always '!' + 8 hex here
                     'snr': packet.get('rxSnr'),
-                    'hopsAway': packet.get('hopStart', 0) - packet.get('hopLimit', 0),
+                    'hopsAway': packet_hops(packet),   # None = the header cannot say
                 })
                 node.mark_heard()
                 self.node_tracker.add_node(node)

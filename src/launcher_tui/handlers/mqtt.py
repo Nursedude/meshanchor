@@ -26,6 +26,7 @@ from utils.mqtt_defaults import (
     MESHTASTIC_PUBLIC_PASSWORD,
     MESHTASTIC_PUBLIC_USERNAME,
 )
+from utils.battery_level import battery_text
 from utils.safe_import import safe_import
 from utils.paths import get_real_user_home
 from utils.meshtastic_info import parse_primary_channel_name
@@ -822,7 +823,7 @@ class MQTTHandler(BaseHandler):
                 lines.append("DEVICE TELEMETRY:")
                 lines.append("-" * 50)
                 if node.battery_level:
-                    lines.append(f"  Battery:    {node.battery_level}%")
+                    lines.append(f"  Battery:    {battery_text(node.battery_level)}")
                 if node.voltage:
                     lines.append(f"  Voltage:    {node.voltage:.2f}V")
                 if node.channel_utilization:

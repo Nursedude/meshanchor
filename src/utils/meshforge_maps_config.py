@@ -94,6 +94,18 @@ def load_maps_config() -> MapsConfig:
     return MapsConfig(host=host, port=port, timeout=timeout)
 
 
+def maps_endpoint_is_configured() -> bool:
+    """True when a settings file exists: someone chose this endpoint."""
+    from utils.common import CONFIG_DIR
+    try:
+        (CONFIG_DIR / f"{SETTINGS_NAME}.json").stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass   # there, but unreadable
+    return True
+
+
 def save_maps_config(
     host: Optional[str] = None,
     port: Optional[int] = None,

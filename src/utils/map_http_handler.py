@@ -1300,7 +1300,7 @@ class MapRequestHandler(
                             "source": local["id"],
                             "target": neighbor["id"],
                             "type": f"aredn_{link_type_str.lower()}",  # aredn_rf, aredn_dtd, aredn_tun
-                            "link_quality": neighbor.get("link_quality", 0),
+                            "link_quality": neighbor.get("link_quality"),
                             "snr": neighbor.get("snr"),
                             "distance_km": round(dist, 2)
                         })

@@ -39,25 +39,50 @@ class LinkType(Enum):
     RF = "RF"           # Radio frequency link
     DTD = "DTD"         # Device-to-device (Ethernet)
     TUN = "TUN"         # Tunnel (internet/VPN)
+    XLINK = "XLINK"     # Cross-link (non-AREDN backhaul)
     UNKNOWN = "Unknown"
+
+
+def _num(value: Any, as_int: bool = False) -> Optional[float]:
+    """A field the node sent as a finite number, else None (= unknown).
+
+    MAP-H H5: link fields used to default to 0, so a field the firmware did
+    not send read as a measured zero quality / zero signal (honest_failure_
+    modes #1). A measured 0 stays 0; absent or non-numeric is None.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    if as_int or isinstance(value, int):
+        return int(round(f))
+    return f
 
 
 @dataclass
 class AREDNLink:
-    """Represents a link to another AREDN node"""
+    """Represents a link to another AREDN node.
+
+    Numeric fields are None when the node did not report them — unknown,
+    never 0 (MAP-H H5).
+    """
     ip: str
     hostname: str
     link_type: LinkType
-    link_quality: float = 0.0
-    neighbor_link_quality: float = 0.0
-    signal: int = 0
-    noise: int = 0
-    snr: int = 0
-    tx_rate: int = 0
+    link_quality: Optional[float] = None
+    neighbor_link_quality: Optional[float] = None
+    signal: Optional[int] = None
+    noise: Optional[int] = None
+    snr: Optional[int] = None
+    tx_rate: Optional[float] = None
     interface: str = ""
 
     def __post_init__(self):
-        if self.signal and self.noise:
+        if self.snr is None and self.signal is not None and self.noise is not None:
             self.snr = self.signal - self.noise
 
     def to_dict(self) -> Dict:
@@ -112,6 +137,27 @@ class AREDNNode:
     mesh_status: str = ""
     tunnel_count: int = 0
     links: List[AREDNLink] = field(default_factory=list)
+    # False when the reply carried no readable link table (key absent, null,
+    # or an unexpected shape): ``links`` is then UNKNOWN, not "none" (H5 r2).
+    links_reported: bool = True
+    # Link-table entries that were not a readable object (skipped, counted).
+    links_unparsed: int = 0
+
+    @property
+    def links_complete(self) -> bool:
+        """THE one answer to "is ``links`` the node's whole link table?"
+        (H5 r3 seam). Every reader of a neighbour COUNT asks this first —
+        an incomplete table's ``len(links)`` is a floor, never a count."""
+        return self.links_reported and self.links_unparsed == 0
+
+    @property
+    def links_gap(self) -> str:
+        """Why ``links`` is incomplete ('' when complete), for display."""
+        if not self.links_reported:
+            return "link table not reported"
+        if self.links_unparsed:
+            return f"{self.links_unparsed} link entr(y/ies) unparsable"
+        return ""
     services: List[AREDNService] = field(default_factory=list)
     api_version: str = ""
     last_update: float = 0.0
@@ -151,6 +197,9 @@ class AREDNNode:
             'mesh_status': self.mesh_status,
             'tunnel_count': self.tunnel_count,
             'links': [l.to_dict() for l in self.links],
+            # links is a floor, not a count, when this is False (H5 r3).
+            'links_complete': self.links_complete,
+            'links_gap': self.links_gap,
             'services': [s.to_dict() for s in self.services],
             'api_version': self.api_version,
             'latitude': self.latitude,
@@ -185,11 +234,22 @@ class AREDNClient:
         self.hostname = hostname_or_ip
         self.timeout = timeout
         self.port = port
+        # Why the last request returned None (see _make_request); None = ok.
+        self.last_error: Optional[str] = None
 
-        # Determine base URL — AREDN uses port 8080
+        # Determine base URL — AREDN uses port 8080. Accept three shapes:
+        #   - IP address             → use as-is
+        #   - bare short name ("foo") → append .local.mesh
+        #   - already-qualified name ("localnode.local.mesh", "foo.local.mesh",
+        #     any name containing a dot) → use as-is; do NOT re-append
+        # The old code re-appended ".local.mesh" unconditionally for non-IPs,
+        # producing "localnode.local.mesh.local.mesh" which doesn't resolve.
         if self._is_ip(hostname_or_ip):
             self.base_url = f"http://{hostname_or_ip}:{port}"
             self.ip = hostname_or_ip
+        elif "." in hostname_or_ip:
+            self.base_url = f"http://{hostname_or_ip}:{port}"
+            self.ip = None
         else:
             self.base_url = f"http://{hostname_or_ip}.local.mesh:{port}"
             self.ip = None
@@ -215,6 +275,10 @@ class AREDNClient:
 
         logger.debug(f"AREDN request: {url}")
 
+        # MAP-H H5: a None return used to be indistinguishable from "the node
+        # answered with nothing"; last_error names WHY (timeout / unreachable
+        # / http_<code> / parse / error) and is None after a successful read.
+        self.last_error = None
         try:
             req = urllib.request.Request(url, method='GET')
             req.add_header('User-Agent', 'MeshAnchor/1.0')
@@ -224,17 +288,27 @@ class AREDNClient:
                 return json.loads(data)
 
         except urllib.error.HTTPError as e:
+            self.last_error = f"http_{e.code}"
             logger.error(f"AREDN HTTP error: {e.code} {e.reason}")
             return None
         except urllib.error.URLError as e:
             # URLError is expected when AREDN network is not available
             # (DNS failure, connection refused, timeout, etc.)
+            reason = getattr(e, "reason", None)
+            self.last_error = ("timeout" if isinstance(reason, (TimeoutError, socket.timeout))
+                               or "timed out" in str(reason).lower() else "unreachable")
             logger.debug(f"AREDN URL error: {e.reason}")
             return None
+        except (TimeoutError, socket.timeout) as e:
+            self.last_error = "timeout"
+            logger.debug(f"AREDN read timeout: {e}")
+            return None
         except json.JSONDecodeError as e:
+            self.last_error = "parse"
             logger.error(f"AREDN JSON parse error: {e}")
             return None
         except Exception as e:
+            self.last_error = "error"
             logger.error(f"AREDN request error: {e}")
             return None
 
@@ -277,9 +351,16 @@ class AREDNClient:
         """
         data = self.get_sysinfo(link_info=True, services_local=True)
         if not data:
+            if self.last_error is None:
+                self.last_error = "empty"  # answered, but with nothing
             return None
 
-        node = AREDNNode(hostname=self.hostname)
+        # Prefer the AREDN-reported node name ("WH6GXZ-6-BI-ECOM") over whatever
+        # hostname the caller used to reach the device ("localnode.local.mesh").
+        # The reported name is stable across DNS shape, matches the AREDN worldmap
+        # CSV's `node` column, and is what operators recognize.
+        reported_name = data.get('node')
+        node = AREDNNode(hostname=reported_name or self.hostname)
         if self.ip:
             node.ip = self.ip
 
@@ -321,6 +402,22 @@ class AREDNClient:
                 if 'gridsquare' in loc:
                     node.grid_square = loc.get('gridsquare', '')
 
+        # AREDN API v2.0 puts lat/lon/gridsquare at the TOP LEVEL of the
+        # sysinfo response (not inside node_details or location). Applied last
+        # so explicit nested keys still win if a future firmware reintroduces them.
+        if node.latitude is None and 'lat' in data:
+            try:
+                node.latitude = float(data['lat'])
+            except (ValueError, TypeError):
+                pass
+        if node.longitude is None and 'lon' in data:
+            try:
+                node.longitude = float(data['lon'])
+            except (ValueError, TypeError):
+                pass
+        if not node.grid_square and data.get('gridsquare'):
+            node.grid_square = data.get('gridsquare') or ''
+
         # Parse sysinfo
         if 'sysinfo' in data:
             sysinfo = data['sysinfo']
@@ -344,27 +441,47 @@ class AREDNClient:
         # Parse API version
         node.api_version = data.get('api_version', '')
 
-        # Parse link info
-        if 'link_info' in data:
-            for ip, link_data in data['link_info'].items():
-                link_type_str = link_data.get('linkType', 'Unknown')
-                try:
-                    link_type = LinkType(link_type_str)
-                except ValueError:
-                    link_type = LinkType.UNKNOWN
+        # Parse link info. MEASURED 2026-12-01 (lab hAP, api 2.0): zero links
+        # = an EMPTY OBJECT {}. An empty list (a Lua empty table) is also "no
+        # links". Absent / null / any other shape = the node did not say, so
+        # links are UNKNOWN (links_reported=False), never "no neighbours".
+        link_info = data.get('link_info')
+        if isinstance(link_info, list) and not link_info:
+            link_info = {}
+        if not isinstance(link_info, dict):
+            node.links_reported = False
+            link_info = {}
+        for ip, link_data in link_info.items():
+            if not ip or not isinstance(link_data, dict):
+                node.links_unparsed += 1
+                continue
+            link_type_str = link_data.get('linkType', 'Unknown')
+            if link_type_str == 'WIREGUARD':   # what 4.26 calls a tunnel
+                link_type_str = 'TUN'
+            try:
+                link_type = LinkType(link_type_str)
+            except ValueError:
+                link_type = LinkType.UNKNOWN
 
-                link = AREDNLink(
-                    ip=ip,
-                    hostname=link_data.get('hostname', ''),
-                    link_type=link_type,
-                    link_quality=link_data.get('linkQuality', 0.0),
-                    neighbor_link_quality=link_data.get('neighborLinkQuality', 0.0),
-                    signal=link_data.get('signal', 0),
-                    noise=link_data.get('noise', 0),
-                    tx_rate=link_data.get('tx_rate', 0),
-                    interface=link_data.get('olsrInterface', '')
-                )
-                node.links.append(link)
+            signal = _num(link_data.get('signal'), as_int=True)
+            noise = _num(link_data.get('noise'), as_int=True)
+            if 0 in (signal, noise) and signal in (0, None) and noise in (0, None):
+                # A 0 dBm signal over a 0 dBm floor is not a radio
+                # reading — it is the placeholder non-RF (DtD/TUN) links
+                # carry. Unknown, never a measured 0 dB SNR (H5 review).
+                signal = noise = None
+            link = AREDNLink(
+                ip=ip,
+                hostname=link_data.get('hostname', ''),
+                link_type=link_type,
+                link_quality=_num(link_data.get('linkQuality')),
+                neighbor_link_quality=_num(link_data.get('neighborLinkQuality')),
+                signal=signal,
+                noise=noise,
+                tx_rate=_num(link_data.get('tx_rate')),
+                interface=link_data.get('interface') or link_data.get('olsrInterface', '')
+            )
+            node.links.append(link)
 
         # Parse services
         if 'services_local' in data:
@@ -383,15 +500,24 @@ class AREDNClient:
 
         return node
 
-    def get_neighbors(self) -> List[AREDNLink]:
+    def get_neighbors(self) -> Optional[List[AREDNLink]]:
         """
         Get list of neighbor nodes with link quality.
 
         Returns:
-            List of AREDNLink objects
+            List of AREDNLink objects ([] = the node answered with no links),
+            or None when the node could not be read — ``last_error`` says why.
+            A failed read is never "no neighbours" (MAP-H H5).
         """
         node = self.get_node_info()
-        return node.links if node else []
+        if node is None:
+            return None
+        if not node.links_complete:
+            # A partial table is not a neighbour list (H5 r3 G1).
+            self.last_error = ("no_link_info" if not node.links_reported
+                               else "unparsable_links")
+            return None
+        return node.links
 
     def check_connectivity(self) -> bool:
         """

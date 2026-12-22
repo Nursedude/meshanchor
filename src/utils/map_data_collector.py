@@ -60,6 +60,7 @@ from utils.common import SettingsManager
 from gateway.node_tracker import get_node_tracker
 from monitoring.mqtt_subscriber import get_local_subscriber
 from utils.aredn import AREDNScanner, AREDNClient
+from utils._map_source_gaps import MapSourceGapsMixin
 
 # External/optional dependencies
 _RNS, _HAS_RNS = safe_import('RNS')
@@ -89,6 +90,7 @@ class MapDataCollector(
     RNSDataCollectorMixin,
     MeshCorePublicCollectorMixin,
     MapCollectorConfigMixin,
+    MapSourceGapsMixin,
 ):
     """Collects node data from all available sources into unified GeoJSON.
 
@@ -157,8 +159,8 @@ class MapDataCollector(
         # Phase 6.1: optional pull from meshforge-maps' aggregated /api/nodes/geojson.
         # Defaults to True so localhost-meshforge-maps installs benefit without
         # explicit opt-in; safe even when meshforge-maps isn't running because
-        # MeshforgeMapsClient.fetch_nodes() returns None on any failure and the
-        # collector treats None as "no contribution this cycle".
+        # a box without it adds nothing; one that has it and gets no answer
+        # says so (_map_source_gaps).
         self._meshforge_maps_enabled = meshforge_maps_enabled
 
         if cache_dir:
@@ -429,6 +431,7 @@ class MapDataCollector(
         # source that surfaces position-less nodes EXTENDS the list.
         self._nodes_without_position = []
         self._total_nodes_seen = 0
+        self._reset_source_gaps()
 
         # Source 0a: MeshCore — primary radio in MeshAnchor.
         # MeshCore advertisements don't carry GPS today, so positioned
@@ -586,6 +589,8 @@ class MapDataCollector(
                 # the window that judged every Meshtastic node; the page names it
                 "meshtastic_online_window_minutes":
                     self.get_source_threshold_seconds("meshtastic") // 60,
+                # sources that should be here and could not be read; the page says so
+                "source_gaps": self._finish_source_gaps(),
             }
         }
 
@@ -1088,14 +1093,26 @@ class MapDataCollector(
         local_node_ip = self._get_aredn_node_ip()
         if not local_node_ip:
             logger.debug("No AREDN node found on local network")
+            configured = self._settings.get("aredn_node_ips", []) if self._settings else []
+            if isinstance(configured, str):
+                configured = [configured]
+            wanted = [str(h) for h in configured or [] if h] or getattr(self, "_aredn_seen", [])
+            if wanted:   # chosen by the operator, or read before: missed, not absent
+                self._note_gap("aredn", f"node {', '.join(wanted)} did not answer")
             return []
+        self._aredn_seen = [local_node_ip]
 
         try:
             # Get the local node info (may have location)
             client = AREDNClient(local_node_ip, timeout=5)
             local_node = client.get_node_info()
 
-            if local_node:
+            if local_node is None:
+                self._note_gap("aredn", f"node {local_node_ip} could not be read "
+                                        f"({client.last_error or 'unknown error'})")
+            else:
+                self._note_read("aredn")
+                unread = 0
                 feature = self._aredn_node_to_feature(local_node)
                 if feature:
                     features.append(feature)
@@ -1106,22 +1123,31 @@ class MapDataCollector(
                         try:
                             neighbor_client = AREDNClient(link.ip, timeout=3)
                             neighbor_node = neighbor_client.get_node_info()
-                            if neighbor_node:
+                            if neighbor_node is None:
+                                unread += 1
+                            else:
                                 neighbor_feature = self._aredn_node_to_feature(neighbor_node)
                                 if neighbor_feature:
                                     # Add link quality info
                                     neighbor_feature["properties"]["link_type"] = link.link_type.value
                                     neighbor_feature["properties"]["link_quality"] = link.link_quality
-                                    neighbor_feature["properties"]["snr"] = link.snr if link.snr else None
+                                    neighbor_feature["properties"]["snr"] = link.snr
                                     features.append(neighbor_feature)
                         except Exception as e:
+                            unread += 1
                             logger.debug(f"Error fetching AREDN neighbor {link.ip}: {e}")
+                gaps = [local_node.links_gap] if not local_node.links_complete else []
+                if unread:
+                    gaps.append(f"{unread} of {len(local_node.links)} neighbors did not answer")
+                if gaps:
+                    self._note_gap("aredn", ", ".join(gaps))
 
             if features:
                 logger.debug(f"AREDN: {len(features)} nodes with position")
 
         except Exception as e:
             logger.debug(f"AREDN collection error: {e}")
+            self._note_gap("aredn", f"collection failed ({type(e).__name__})")
 
         return features
 
@@ -1339,41 +1365,6 @@ class MapDataCollector(
                 existing_val = ex_props.get(key)
                 if existing_val is None or existing_val == "" or existing_val == "unknown":
                     ex_props[key] = value
-
-    def _collect_meshforge_maps(self) -> List[Dict]:
-        """Pull aggregated GeoJSON from meshforge-maps' :8808 service.
-
-        Phase 6.1 — bidirectional handshake. meshforge-maps already
-        aggregates nodes from its own collectors (Meshtastic, MeshCore,
-        RNS, MQTT, AREDN, HamClock). MeshAnchor pulls that aggregate as
-        a low-priority external_maps tier so anything meshforge-maps
-        sees but MeshAnchor's local collectors haven't, fills the gap.
-        Local collectors take precedence — the dedup in _collect_locked
-        skips IDs already present, so meshforge-maps can't shadow our
-        first-hand data.
-
-        Endpoint config (host / port / timeout) comes from Phase 6.3's
-        meshforge_maps SettingsManager so a non-localhost deployment
-        works without code changes. Fully best-effort — any failure
-        (unreachable, non-JSON, malformed shape) returns an empty list
-        rather than raising, matching the rest of the collector pipeline.
-        """
-        try:
-            from utils.meshforge_maps_config import load_maps_config
-            client = load_maps_config().build_client()
-            payload = client.fetch_nodes()
-            if payload is None:
-                return []
-            features = payload.get("features", [])
-            if not isinstance(features, list):
-                return []
-            # Trust the shape — meshforge-maps emits the same FeatureCollection
-            # contract MapDataCollector itself produces, so no normalization
-            # is needed beyond the Source 6 dedup-by-id in _collect_locked.
-            return [f for f in features if isinstance(f, dict)]
-        except Exception as e:
-            logger.debug(f"meshforge-maps collection error: {e}")
-            return []
 
     def _load_cache(self) -> List[Dict]:
         """Last-known node state from disk (Source 7) — LastKnownCache.load."""

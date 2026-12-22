@@ -15,6 +15,8 @@ from typing import Optional, Dict, Any, List
 
 from backend import clear_screen
 from handler_protocol import BaseHandler
+from utils.battery_level import battery_text
+from utils.hop_header import hops_text
 from utils.rf import grade_snr
 from utils.safe_import import safe_import
 
@@ -389,7 +391,7 @@ class TopologyHandler(BaseHandler):
                     lines.append("TELEMETRY:")
                     lines.append("-" * 50)
                     if telem.battery_level is not None:
-                        lines.append(f"  Battery:    {telem.battery_level}%")
+                        lines.append(f"  Battery:    {battery_text(telem.battery_level)}")
                     if telem.voltage is not None:
                         lines.append(f"  Voltage:    {telem.voltage:.2f}V")
                     if telem.channel_utilization is not None:
@@ -434,7 +436,7 @@ class TopologyHandler(BaseHandler):
                     for edge in node_edges:
                         src = edge.get("source_id", "")[:15]
                         dst = edge.get("dest_id", "")[:15]
-                        hops = edge.get("hops", 0)
+                        hops = hops_text(edge.get("hops"))
                         active = "Active" if edge.get("is_active", False) else "Inactive"
                         snr = edge.get("snr")
                         snr_str = f"{snr:.1f}dB" if snr else "N/A"
@@ -481,7 +483,7 @@ class TopologyHandler(BaseHandler):
             for i, edge in enumerate(edges_sorted[:20]):
                 src = edge.get("source_id", "")[:12]
                 dst = edge.get("dest_id", "")[:12]
-                hops = edge.get("hops", 0)
+                hops = hops_text(edge.get("hops"))
                 count = edge.get("announce_count", 0)
                 active = "●" if edge.get("is_active", False) else "○"
 
@@ -603,7 +605,7 @@ class TopologyHandler(BaseHandler):
 
                 if result.get("found"):
                     lines.append("Status: PATH FOUND")
-                    lines.append(f"Total Hops: {result.get('total_hops', 0)}")
+                    lines.append(f"Total Hops: {hops_text(result.get('total_hops'))}")
                     lines.append("")
                     lines.append("Path:")
                     for i, node in enumerate(result.get("path", [])):
@@ -751,7 +753,7 @@ class TopologyHandler(BaseHandler):
                             node_type=node_type,
                             network=node.network or "unknown",
                             is_online=getattr(node, 'is_online', False),
-                            hops=node.hops or 0,
+                            hops=node.hops,
                             latitude=lat,
                             longitude=lon,
                             altitude=alt,
@@ -769,7 +771,7 @@ class TopologyHandler(BaseHandler):
                             visualizer.add_edge(
                                 source="local",
                                 target=node.id,
-                                hops=node.hops or 1,
+                                hops=node.hops,
                                 snr=node.snr,
                                 rssi=node.rssi,
                                 is_active=getattr(node, 'is_online', False),

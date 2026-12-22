@@ -96,8 +96,24 @@ class TestFetchNodesHappyPath:
         assert {f["properties"]["id"] for f in payload["features"]} == {"a", "b", "c"}
 
     def test_empty_features_is_valid(self):
-        """Aggregator may return empty features while warming up
-        (`properties.collecting=true`). That's a valid response."""
+        """A shared map that has collected and holds nothing."""
+        client = MeshforgeMapsClient()
+        empty = {
+            "type": "FeatureCollection",
+            "features": [],
+            "properties": {"total_nodes": 0},
+        }
+        with patch(
+            "utils.meshforge_maps_client.urllib.request.urlopen",
+            return_value=_fake_response(empty),
+        ):
+            payload = client.fetch_nodes()
+        assert payload is not None
+        assert payload["features"] == []
+
+    def test_warming_up_is_not_an_empty_map(self):
+        """`properties.collecting`: it has not looked yet, so it has not said
+        "no nodes" (MAP-H; read as a recovery before)."""
         client = MeshforgeMapsClient()
         empty = {
             "type": "FeatureCollection",
@@ -109,8 +125,8 @@ class TestFetchNodesHappyPath:
             return_value=_fake_response(empty),
         ):
             payload = client.fetch_nodes()
-        assert payload is not None
-        assert payload["features"] == []
+        assert payload is None
+        assert "just started" in client.last_error
 
     def test_uses_configured_endpoint(self):
         client = MeshforgeMapsClient(host="maps.lan", port=9090, timeout=5.0)
@@ -280,7 +296,7 @@ class TestCollectMeshforgeMaps:
         mixed = {
             "type": "FeatureCollection",
             "features": [
-                {"type": "Feature", "geometry": {}, "properties": {"id": "ok"}},
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"id": "ok"}},
                 "not a feature",
                 None,
                 42,
