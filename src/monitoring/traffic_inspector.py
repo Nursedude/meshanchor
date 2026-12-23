@@ -292,7 +292,7 @@ class TrafficInspector:
             src = (pkt.source[:12] + "..") if len(pkt.source) > 14 else pkt.source[:14]
             dst = (pkt.destination[:12] + "..") if len(pkt.destination) > 14 else pkt.destination[:14]
             port = pkt.port_name[:16] if pkt.port_name else "-"
-            hops = str(pkt.hops_taken) if pkt.hops_taken else "-"
+            hops = pkt.hops_label
             snr = f"{pkt.snr:.1f}" if pkt.snr is not None else "-"
 
             lines.append(f"{time_str:<12} {dir_str:<4} {src:<14} {dst:<14} {port:<16} {hops:<5} {snr:<8}")
@@ -350,11 +350,14 @@ class TrafficInspector:
             lines.append(f"  {direction}: {count}")
         lines.append("")
 
-        if stats.hops_distribution:
-            lines.append(f"Hop Statistics:")
-            lines.append(f"  Average: {stats.avg_hops:.2f}")
-            lines.append(f"  Maximum: {stats.max_hops}")
-            lines.append(f"  Distribution: {dict(stats.hops_distribution)}")
+        if stats.hops_distribution or stats.hops_unknown:
+            lines.append("Hop Statistics (known counts):")
+            if stats.hops_distribution:
+                lines.append(f"  Average: {stats.avg_hops:.2f}")
+                lines.append(f"  Maximum: {stats.max_hops}")
+                lines.append(f"  Distribution: {dict(sorted(stats.hops_distribution.items()))}")
+            if stats.hops_unknown:
+                lines.append(f"  Unknown: {stats.hops_unknown} packets")
             lines.append("")
 
         if stats.avg_snr is not None:
@@ -417,6 +420,10 @@ def start_packet_capture() -> bool:
                 raw_data = packet.get('raw', b'') if isinstance(packet, dict) else b''
                 if isinstance(raw_data, str):
                     raw_data = raw_data.encode('utf-8', errors='replace')
+                elif not isinstance(raw_data, bytes):
+                    # The library puts the MeshPacket protobuf here, not bytes.
+                    to_bytes = getattr(raw_data, 'SerializeToString', None)
+                    raw_data = to_bytes() if to_bytes else b''
 
                 metadata = {
                     'protocol': 'meshtastic',
@@ -438,9 +445,18 @@ def start_packet_capture() -> bool:
                         metadata['snr'] = packet['rxSnr']
                     if 'rxRssi' in packet:
                         metadata['rssi'] = packet['rxRssi']
+                    # The dissector reads meshtastic-python's own keys; pass
+                    # them through (2026-11-14: only renamed copies went, and
+                    # never 'decoded', so every live packet degraded).
+                    for key in ('from', 'to', 'fromId', 'toId', 'channel',
+                                'hopLimit', 'hopStart', 'rxSnr', 'rxRssi',
+                                'viaMqtt', 'wantAck', 'relayNode', 'nextHop'):
+                        if key in packet:
+                            metadata[key] = packet[key]
                     if 'decoded' in packet:
                         decoded = packet['decoded']
                         if isinstance(decoded, dict):
+                            metadata['decoded'] = decoded
                             metadata['portnum'] = decoded.get('portnum', 'UNKNOWN')
 
                 inspector.capture(raw_data, metadata)

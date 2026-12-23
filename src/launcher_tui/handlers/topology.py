@@ -167,6 +167,8 @@ class TopologyHandler(BaseHandler):
                 f"Total Nodes:    {node_count}",
             ]
 
+            avg_hops = stats.get('avg_hops')    # None = no link has a known count
+
             # Show network breakdown if we have tracker data
             if tracker_node_count > 0:
                 if online_count > 0:
@@ -181,8 +183,8 @@ class TopologyHandler(BaseHandler):
                 f"Total Edges:    {stats.get('edge_count', 0)}",
                 f"Active Edges:   {stats.get('active_edges', 0)}",
                 "",
-                f"Average Hops:   {stats.get('avg_hops', 0):.2f}",
-                f"Maximum Hops:   {stats.get('max_hops', 0)}",
+                f"Average Hops:   {'unknown' if avg_hops is None else f'{avg_hops:.2f}'}",
+                f"Maximum Hops:   {hops_text(stats.get('max_hops'))}",
                 "",
             ])
 

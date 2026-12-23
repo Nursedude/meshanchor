@@ -91,6 +91,7 @@ class TrafficCapture:
             "packets_meshtastic": 0,
             "packets_rns": 0,
             "bytes_captured": 0,
+            "store_errors": 0,  # packets lost: seen but not stored
         }
 
         self._init_db()
@@ -200,16 +201,19 @@ class TrafficCapture:
                              f"failed, falling back to basic packet: {e}")
                 break
 
-        if packet is None:
-            # Create basic packet from metadata
-            packet = MeshPacket(
-                protocol=PacketProtocol.UNKNOWN,
-                raw_bytes=data,
-                size=len(data) if data else 0,
-            )
-
-        # Store packet
-        self._store_packet(packet)
+        try:
+            if packet is None:
+                # Create basic packet from metadata
+                packet = MeshPacket(
+                    protocol=PacketProtocol.UNKNOWN,
+                    raw_bytes=data,
+                    size=len(data) if data else 0,
+                )
+            self._store_packet(packet)
+        except Exception:
+            with self._lock:
+                self._stats["store_errors"] += 1
+            raise
 
         # Update stats
         with self._lock:
@@ -466,8 +470,10 @@ class TrafficStats:
     bytes_per_minute: List[Tuple[datetime, int]] = field(default_factory=list)
 
     # Hop statistics
-    avg_hops: float = 0.0
-    max_hops: int = 0
+    # Over the packets whose count is known, direct ones (0) included.
+    avg_hops: Optional[float] = None    # None = no known count
+    max_hops: Optional[int] = None
+    hops_unknown: int = 0
     hops_distribution: Dict[int, int] = field(default_factory=dict)
 
     # Signal statistics
@@ -543,7 +549,8 @@ class TrafficAnalyzer:
             stats.packets_by_direction[direction] = stats.packets_by_direction.get(direction, 0) + 1
 
         # Hop statistics
-        hops = [p.hops_taken for p in packets if p.hops_taken > 0]
+        hops = [p.hops_taken for p in packets if p.hops_taken is not None]
+        stats.hops_unknown = len(packets) - len(hops)
         if hops:
             stats.avg_hops = sum(hops) / len(hops)
             stats.max_hops = max(hops)
@@ -690,7 +697,7 @@ class TrafficLogger:
                 src = packet.source[:14] if packet.source else "?"
                 dst = packet.destination[:14] if packet.destination else "bcast"
                 port = (packet.port_name[:16] if packet.port_name else "-")
-                hops = str(packet.hops_taken) if packet.hops_taken else "-"
+                hops = packet.hops_label
                 snr = f"{packet.snr:.1f}" if packet.snr is not None else "-"
                 size = str(packet.size) if packet.size else "-"
 
