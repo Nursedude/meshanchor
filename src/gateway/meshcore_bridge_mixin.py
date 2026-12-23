@@ -22,9 +22,10 @@ from .dm_notice_router import DmNoticeRouterMixin, requester_relay
 from .meshcore_dm_reply import (
     DirectedReply,
     RecentTextDedup,
+    notice_name,
     parse_directed_reply,
 )
-from .node_address_refusal import NodeAddressRefusalMixin
+from .node_address_refusal import KEY_HERE_NOW_TEXT, NodeAddressRefusalMixin
 
 logger = logging.getLogger(__name__)
 
@@ -558,7 +559,7 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                     # say-so, and could not reach them with the notice
                     if (src_net == "rns" and (getattr(msg, 'metadata', None)
                             or {}).get('source_verified') is not True):
-                        self._refuse_unverified_dm(parsed, src_label)
+                        self._refuse_unverified_dm(parsed, src_label, msg)
                         return
                     self._bridge_dm_reply(parsed, net_prefix, src_label, src_net,
                                           leg_source=self._leg_source(msg),
@@ -733,9 +734,10 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
         return out
 
     def _refuse_unverified_dm(self, parsed: DirectedReply,
-                              src_label: str) -> None:
-        """1d Q7: no DM, no notice; one closed row + a counter + WARNING
-        (ids only — the request text is never logged)."""
+                              src_label: str, msg=None) -> None:
+        """1d Q7: no DM; one closed row + a counter + WARNING (ids only — the
+        request text is never logged). He is told only once his key proves
+        the message was his (``_tell_when_proven``)."""
         with self._stats_lock:
             self.stats.setdefault('meshcore_dm_refused_unverified', 0)
             self.stats['meshcore_dm_refused_unverified'] += 1
@@ -743,17 +745,25 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             f"Bridge RNS→MC DM @{parsed.contact_query[:12]} REFUSED: "
             f"unverified sender {src_label} (never announced, or a bad "
             f"signature) — not sent")
+        row = None
         refuse = getattr(self._meshcore_handler, 'record_dm_refusal', None)
         if refuse is not None:
             try:
                 # the ?-marked source, never the sender's own tag: an
                 # unverified "[Mesh:bob]" is a claim too (r4 N4)
-                refuse({"contact": parsed.contact_query,
-                        "origin": src_label},
-                       "not_sent", "unverified sender")
+                row = refuse({"contact": parsed.contact_query,
+                              "origin": src_label},
+                             "not_sent", "unverified sender")
             except Exception as e:  # noqa: BLE001 — the refusal stands
                 logger.warning(f"unverified-sender row not recorded: "
                                f"{type(e).__name__}")
+        try:
+            to = parsed.contact_query
+            self._tell_when_proven(
+                msg, to, src_label,
+                KEY_HERE_NOW_TEXT.format(to=f" to {notice_name(to)}"), row)
+        except Exception as e:  # noqa: BLE001 — the refusal stands
+            logger.warning(f"unverified sender not told: {type(e).__name__}")
 
     def _consumed_by_dm_leg(self, msg) -> bool:
         """1d Q1: True when ``msg`` routes as a MeshCore DM (or its Q7

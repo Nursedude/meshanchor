@@ -26,13 +26,16 @@ as a public mention, so that notice also says how to post publicly.
 Host attrs: ``_consumed_by_dm_leg`` / ``_dm_requester`` / ``_route_dm_notice`` (MeshCoreBridgeMixin),
 ``stats``, ``_stats_lock``, ``_meshcore_handler``.
 """
+import copy
 import logging
 import re
 from types import SimpleNamespace
 from typing import Any, Optional
 
 from .base_handler import strip_unverified_mark
+from .dm_notice_router import notice_route
 from .meshcore_dm_reply import DirectedReply, notice_name
+from .notice_limit import NoticeLimit
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +71,16 @@ def private_name(content: Any, *, source_network: Any) -> Optional[str]:
     m = _NAME_RE.match(strip_unverified_mark(content))
     # a tagged line ("[…] @x") does not match: bridged already, so public
     return m.group(1)[:NAME_SHOWN_MAX] if m is not None else None
+
+
+KEY_AGAIN_S, KEY_ASKS_PER_HOUR = 60.0, 6
+UNLISTED_AGAIN_S, UNLISTED_PER_HOUR = 86400.0, 6
+UNLISTED_TEXT = (
+    "✗ Not sent: this gateway only accepts messages from senders on its "
+    "list, and you're not on it. Ask its operator to add your address.")
+KEY_HERE_NOW_TEXT = (
+    "✗ Not sent{to}: this gateway did not have your key yet, so it could not "
+    "check who you are. It has it now: please send the message again.")
 
 
 class NodeAddressRefusalMixin:
@@ -120,11 +133,74 @@ class NodeAddressRefusalMixin:
             except Exception as e:  # noqa: BLE001 — still tell the sender
                 logger.warning(f"private-message refusal row not recorded: "
                                f"{type(e).__name__}")
-        if not verified:
-            return      # the hash is a claim: its owner did not write this
-        self._route_dm_notice(SimpleNamespace(content=text, metadata={
+        if verified:
+            self._route_dm_notice(self._refusal_notice(msg, to, who, text, row))
+        else:
+            self._tell_when_proven(msg, to, who, text, row)
+
+    def _tell_when_proven(self, msg: Any, to: str, who: str, text: str,
+                          row) -> None:
+        """The hash is a claim, so its owner may not have written this. After
+        a restart every sender reads like that until he announces again: tell
+        him only if LXMF, asked again once his key is here, says these bytes
+        are his (dm_notice_router). Bridge loop only."""
+        packed = getattr(msg, "lxmf_recheck", None)
+        if not isinstance(packed, bytes) or not self._key_ask_allowed(
+                str(getattr(msg, "source_id", None) or "")):
+            return
+        msg = copy.copy(msg)
+        msg.content = strip_unverified_mark(msg.content)
+        self._route_dm_notice(
+            self._refusal_notice(msg, to, who, text, row, packed))
+
+    def _refusal_notice(self, msg: Any, to: str, who: str, text: str,
+                        row=None, packed=None) -> SimpleNamespace:
+        return SimpleNamespace(content=text, metadata={
             "dm_reply_notice": {
                 "contact": to, "origin": who,
                 "requester": self._dm_requester(
                     msg, DirectedReply(to, "", ""))},
-            "dm_notice_row": row}))
+            "dm_notice_row": row, "lxmf_recheck": packed})
+
+    def _limit(self, name: str, *args, **kw) -> NoticeLimit:
+        return self.__dict__.setdefault(name, NoticeLimit(*args, **kw))
+
+    def _tell_unlisted(self, msg: Any) -> None:
+        """The allowlist stopped him, and LXMF showed him "delivered": say so
+        (operator 2026-12-23). Only a proven sender; a gateway's copy or a
+        relayed text is held by the router, never answered. Just after a
+        restart a LISTED sender lands here too. Runs on the LXMF thread, so
+        the notice is left for the bridge loop."""
+        source = str(msg.source_id or "")
+        verified = (getattr(msg, "metadata", None) or {}).get(
+            "source_verified") is True
+        packed = None if verified else getattr(msg, "lxmf_recheck", None)
+        if not verified:
+            if not isinstance(packed, bytes):
+                return
+            msg = copy.copy(msg)
+            msg.content = strip_unverified_mark(msg.content)
+        listed = not verified and source in {
+            str(h).lower() for h in self.rns_ingress_posture()["identities"]}
+        notice = self._refusal_notice(
+            msg, "", source[:8],
+            KEY_HERE_NOW_TEXT.format(to="") if listed else UNLISTED_TEXT,
+            packed=packed)
+        if notice_route(notice.metadata["dm_reply_notice"]["requester"])[0] \
+                != "lxmf":
+            return
+        if packed is not None and not self._key_ask_allowed(source):
+            return
+        daily = self._limit("_unlisted_limit", UNLISTED_AGAIN_S,
+                            per_hour=UNLISTED_PER_HOUR)
+        if verified and not daily.allow(source):
+            return
+        if packed is not None and not listed:
+            # the day is spent when he is proven, not on a claim
+            notice.metadata["allow"] = lambda: daily.allow(source)
+        notice.metadata["known_route_only"] = True
+        self._notice_from_rx(notice)
+
+    def _key_ask_allowed(self, source: str) -> bool:
+        return self._limit("_key_limit", KEY_AGAIN_S,
+                           per_hour=KEY_ASKS_PER_HOUR).allow(source)

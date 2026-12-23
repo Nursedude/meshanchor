@@ -185,6 +185,10 @@ class BridgeRnsEventsMixin:
                     'lxmf_field_keys': _lxmf_field_keys(message),
                 }
             )
+            if (not verified and getattr(message, "unverified_reason", None)
+                    == _SOURCE_UNKNOWN):
+                # checked again once his key is here (dm_notice_router.py)
+                msg.lxmf_recheck = getattr(message, "packed", None)
 
             # Store incoming message for UI/history
             try:
@@ -214,6 +218,11 @@ class BridgeRnsEventsMixin:
                     unverified_reason=getattr(message, 'unverified_reason', None)):
                 self._record_ingress_refusal(message)
                 self._notify_message(msg)
+                try:
+                    self._tell_unlisted(msg)
+                except Exception as e:  # noqa: BLE001 — the refusal stands
+                    logger.warning(f"unlisted sender not told: "
+                                   f"{type(e).__name__}")
                 return
 
             # Queue for bridging if enabled (non-blocking to prevent deadlock)

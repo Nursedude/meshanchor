@@ -39,11 +39,13 @@ import logging
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils.boundary_timing import call_boundary
 from utils.tx_guard import assert_rns_tx_allowed
+
+from .notice_limit import reverified
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +65,7 @@ UNKNOWN_IDENTITY = "requester identity unknown"
 RNS_DOWN = "rns not connected"
 NO_PATH = "no path to the requester"
 LOOKUP_ERROR = "rns lookup error"
+NOT_HIS = "sender signature invalid"
 #: rows whose newest-notice number is remembered (a row older than this
 #: has no notice still in flight: the late ring is far smaller)
 NOTICE_SEQ_CAP = 512
@@ -259,9 +262,22 @@ class DmNoticeRouterMixin:
             return
         pending.append({"dest": where, "row": row, "seq": seq,
                         "text": NOTICE_PREFIX + str(notice.content),
+                        # set = the sender is a claim until LXMF, asked
+                        # again with his key here, says these bytes are his
+                        "recheck": meta.get("lxmf_recheck"),
+                        "allow": meta.get("allow"),
+                        "known_route_only": bool(
+                            meta.get("lxmf_recheck")
+                            or meta.get("known_route_only")),
                         "deadline": _mono() + NOTICE_PATH_WAIT_S,
                         "asked": False, "why": UNKNOWN_IDENTITY})
         self._drain_dm_notices()
+
+    def _notice_from_rx(self, notice: Any) -> None:
+        """Hand a notice over from the LXMF thread: the pending list belongs
+        to the bridge loop. Bounded; the oldest gives way."""
+        self.__dict__.setdefault("_dm_notice_inbox",
+                                 deque(maxlen=8)).append(notice)
 
     def _undeliverable(self, row: Optional[int], why: str) -> None:
         self._dm_notice_count("meshcore_dm_notice_undeliverable")
@@ -270,6 +286,9 @@ class DmNoticeRouterMixin:
 
     def _drain_dm_notices(self) -> None:
         """Try every waiting notice once (bridge-loop tick). Never raises."""
+        inbox = self.__dict__.get("_dm_notice_inbox")
+        while inbox:             # left by the LXMF thread (_notice_from_rx)
+            self._route_dm_notice(inbox.popleft())
         pending = self.__dict__.get("_dm_notice_pending")
         if not pending:
             return
@@ -312,7 +331,8 @@ class DmNoticeRouterMixin:
                 # identity was KNOWN at request time (Q7): the gap is the
                 # path, not who they are (Fable r2 N7)
                 p["why"] = NO_PATH
-                if not p["asked"]:
+                # a claimed or unlisted sender is never searched for
+                if not p["asked"] and not p.get("known_route_only"):
                     p["asked"] = True
                     call_boundary("rnsd.request_path",
                                   RNS.Transport.request_path,
@@ -321,14 +341,21 @@ class DmNoticeRouterMixin:
             identity = call_boundary("rnsd.identity_recall",
                                      RNS.Identity.recall, dest_hash,
                                      target=short)
+            if identity is None:
+                p["why"] = UNKNOWN_IDENTITY
+                if not p["asked"]:
+                    # after a restart rnsd has his announce, we do not: it
+                    # answers this from its own table (live 2026-12-23)
+                    p["asked"] = True
+                    call_boundary("rnsd.request_path",
+                                  RNS.Transport.request_path,
+                                  dest_hash, target=short)
         except Exception as e:  # noqa: BLE001 — witnessed, retried
             self._dm_notice_count("meshcore_dm_notice_lookup_error")
             logger.warning(f"DM notice path lookup failed (row {p['row']}): "
                            f"{type(e).__name__} — retrying")
             p["why"] = LOOKUP_ERROR
             return None
-        if identity is None:
-            p["why"] = UNKNOWN_IDENTITY
         return identity
 
     def _try_send_dm_notice(self, p: Dict[str, Any]) -> bool:
@@ -345,6 +372,16 @@ class DmNoticeRouterMixin:
         identity = self._lookup_identity(p, RNS)
         if identity is None:
             return False
+        if p.get("recheck"):
+            verdict = reverified(p["recheck"])
+            if verdict is None:
+                p["why"] = UNKNOWN_IDENTITY
+                return False
+            if not verdict:
+                self._undeliverable(p["row"], NOT_HIS)
+                return True
+            if p.get("allow") and not p["allow"]():
+                return True      # proven, and already told today
         destination = RNS.Destination(identity, RNS.Destination.OUT,
                                       RNS.Destination.SINGLE, "lxmf",
                                       "delivery")
