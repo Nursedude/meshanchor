@@ -24,6 +24,7 @@ from .meshcore_dm_reply import (
     RecentTextDedup,
     parse_directed_reply,
 )
+from .node_address_refusal import NodeAddressRefusalMixin
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ def _split_meshcore_channel_header(content: str):
     return channel, sender, body
 
 
-class MeshCoreBridgeMixin(DmNoticeRouterMixin):
+class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
     """Mixin providing MeshCore-specific bridge processing methods.
 
     Expects the following attributes on the host class:

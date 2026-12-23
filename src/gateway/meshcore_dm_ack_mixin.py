@@ -222,24 +222,26 @@ class MeshCoreDmAckMixin:
             return None
 
     def _store_dm_final(self, reply_ctx: Any, outcome: str,
-                        reason: str = "") -> None:
+                        reason: str = "") -> Optional[int]:
         """Close the reply's row with an outcome known now; with no row id
         (store down at acceptance) record one. Never raises; a context of
-        None (a plain DM, not a bridged reply) writes nothing."""
+        None (a plain DM, not a bridged reply) writes nothing. Returns the
+        row's id, None when there is no row."""
         if reply_ctx is None:
-            return
+            return None
         row = _dm_row_of(reply_ctx)
         if row is not None:
             self._dm_store_call("close", row, outcome, reason=reason)
-        else:
-            self._dm_store_call("record", *_ctx_names(reply_ctx), outcome,
-                                reason=reason, **_ctx_resolved(reply_ctx))
+            return row
+        return self._dm_store_call("record", *_ctx_names(reply_ctx), outcome,
+                                   reason=reason, **_ctx_resolved(reply_ctx))
 
     def record_dm_refusal(self, reply_ctx: Any, outcome: str,
-                          reason: str) -> None:
+                          reason: str) -> Optional[int]:
         """A reply the BRIDGE refused before any TX (1d Q7: unverified
-        sender): one closed row, no notice. Never raises."""
-        self._store_dm_final(reply_ctx, outcome, reason)
+        sender): one closed row, no notice from here. Returns the row's id
+        for a caller that sends one. Never raises."""
+        return self._store_dm_final(reply_ctx, outcome, reason)
 
     def note_dm_notice(self, row: Any, state: str, reason: str = "") -> None:
         """The notice leg's state onto the reply's row (1d Q5/Q6). A notice

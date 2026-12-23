@@ -992,7 +992,12 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         1d Q1: an "@contact" request that routes as a MeshCore DM (or its Q7
         refusal) is CONSUMED by the DM leg — never also bridged as
         ``[RNS:…] @…`` chatter onto the Meshtastic channel (the 1c drill
-        aired every request on moc's public channel this way)."""
+        aired every request on moc's public channel this way).
+
+        An "@!node" message is private to one Meshtastic node: refused
+        before EVERY leg and the retry queue (node_address_refusal.py)."""
+        if self._refuse_node_address(msg):
+            return
         if self._consumed_by_dm_leg(msg):
             with self._stats_lock:
                 self.stats['rns_to_mesh_dm_consumed'] = (
