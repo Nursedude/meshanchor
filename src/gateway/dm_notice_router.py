@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from utils.boundary_timing import call_boundary
 from utils.tx_guard import assert_rns_tx_allowed
 
-from .notice_limit import reverified
+from .notice_limit import reverified, route_known
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +319,20 @@ class DmNoticeRouterMixin:
             keep.append(p)
         pending[:] = keep
 
+    def _ask_known_route(self, RNS: Any, dest_hash: bytes) -> None:
+        """A claimed or unlisted sender is never searched for: ask only where
+        rnsd can answer from its own table. Own thread; never raises."""
+        short = dest_hash.hex()[:8]
+        try:
+            if call_boundary("rnsd.next_hop", route_known, RNS, dest_hash,
+                             target=short):
+                call_boundary("rnsd.request_path", RNS.Transport.request_path,
+                              dest_hash, target=short)
+        except Exception as e:  # noqa: BLE001 — the notice then times out
+            self._dm_notice_count("meshcore_dm_notice_lookup_error")
+            logger.warning(f"DM notice route question to rnsd failed "
+                           f"({short}): {type(e).__name__}")
+
     def _lookup_identity(self, p: Dict[str, Any], RNS: Any) -> Any:
         """The requester's identity, or None (p["why"] says why). A lookup
         that raises (a boundary timeout on a wedged rnsd, #68) is not a
@@ -331,9 +345,13 @@ class DmNoticeRouterMixin:
                 # identity was KNOWN at request time (Q7): the gap is the
                 # path, not who they are (Fable r2 N7)
                 p["why"] = NO_PATH
-                # a claimed or unlisted sender is never searched for
-                if not p["asked"] and not p.get("known_route_only"):
+                if not p["asked"]:
                     p["asked"] = True
+                    if p.get("known_route_only"):
+                        # off the loop: a hung rnsd would hold it
+                        from . import bridge_rns_events_mixin as ev
+                        ev._spawn(self._ask_known_route, RNS, dest_hash)
+                        return None
                     call_boundary("rnsd.request_path",
                                   RNS.Transport.request_path,
                                   dest_hash, target=short)

@@ -21,6 +21,14 @@ def g(b, monkeypatch):  # noqa: F811
     """The bridge with its REAL notice router, on fake RNS/LXMF."""
     del b._route_dm_notice, b._rns_ingress_admits
     b.rns, b.lxmf = _FakeRNS(), _FakeLXMF()
+    b.spawned = []
+    monkeypatch.setattr("gateway.bridge_rns_events_mixin._spawn",
+                        lambda fn, *a: b.spawned.append(fn) or fn(*a))
+    # rnsd's own table, which has_path does NOT read (live 12-23 13:27)
+    b.rns.rnsd, b.rns.looks = True, []
+    b.rns.Reticulum = SimpleNamespace(get_instance=lambda: SimpleNamespace(
+        get_next_hop=lambda d: b.rns.looks.append(d) or (
+            b"via" if b.rns.rnsd else None)))
     b.clock = {"t": 1000.0}
     b.key = None
     monkeypatch.setattr(dnr, "_rns_modules", lambda: (b.rns, b.lxmf))
@@ -55,6 +63,34 @@ def test_he_is_told_once_his_key_arrives(g):
     assert "Not sent" in text and "deadbeef" in text and "secret" not in text
 
 
+def test_just_after_a_restart_only_rnsd_knows_the_way(g):
+    """Drill 3, live: this process's own path table is empty."""
+    g.rns.path = g.rns.identity = False
+    ask = g.rns.Transport.request_path
+
+    def answered(h):
+        ask(h)
+        g.rns.path = g.rns.identity = g.key = True
+    g.rns.Transport.request_path = answered
+    _receive(g, _late())
+    g._drain_dm_notices()
+    g._drain_dm_notices()
+    assert len(g.rns.requests) == 1
+    (text,) = g.texts()
+    assert "Not sent" in text and "deadbeef" in text
+
+
+def test_a_hung_rnsd_does_not_hold_the_bridge_loop(g, monkeypatch):
+    """The question to rnsd has no bound of its own (measured: 11.7 s)."""
+    g.rns.path = False
+    monkeypatch.setattr("gateway.bridge_rns_events_mixin._spawn",
+                        lambda fn, *a: g.spawned.append(fn))   # never returns
+    _receive(g, _late())
+    for _ in range(3):
+        g._drain_dm_notices()
+    assert g.rns.looks == [] and len(g.spawned) == 1
+
+
 def test_a_forged_sender_is_never_told(g):
     g.key = False
     _receive(g, _late())
@@ -75,10 +111,11 @@ def test_the_wait_ends(g):
 
 
 def test_a_claimed_sender_is_never_searched_for(g):
-    g.rns.path = False
+    g.rns.path = g.rns.rnsd = False
     _receive(g, _late())
     g._drain_dm_notices()
-    assert g.rns.requests == []
+    g._drain_dm_notices()
+    assert g.rns.requests == [] and len(g.rns.looks) == 1
 
 
 def test_a_wrong_signature_is_not_looked_at_twice(g):
@@ -183,7 +220,7 @@ def test_strangers_cannot_make_the_gateway_transmit(closed):
 
 
 def test_no_route_means_no_search(closed):
-    closed.rns.path = False
+    closed.rns.path = closed.rns.rnsd = False
     _refused(closed, _lxm("hello all"))
     assert closed.texts() == [] and closed.rns.requests == []
 
