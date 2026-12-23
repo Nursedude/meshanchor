@@ -73,7 +73,7 @@ def parse_directed_reply(content: str) -> Optional[DirectedReply]:
         if sender:
             origin = sender.group(1).strip()
         body = body[m.end():]
-    at = _AT_RE.match(body)
+    at = _AT_RE.match(body.lstrip())   # a typed leading space is not public
     if not at:
         return None
     if at.group(1).startswith('!'):

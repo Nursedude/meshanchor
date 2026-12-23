@@ -57,7 +57,8 @@ def private_to_channel(msg, directed_replies: bool = True) -> bool:
     Private = a Meshtastic-origin DM (``is_broadcast`` False), or a
     ``@contact`` directed reply from any origin while that leg is enabled
     (``directed_replies`` = ``meshcore.dm_replies_enabled``; with the leg
-    off, ``@x`` is ordinary channel text — the kill switch). RNS-origin chatter is NOT
+    off, ``@x`` is ordinary channel text — the kill switch; from RNS it was
+    already refused, node_address_refusal.py). RNS-origin chatter is NOT
     private here: its BridgedMessage defaults ``is_broadcast=False`` and the
     RNS→MC channel leg is the bridge's purpose. Consumers: the healthy path
     (after the directed-DM leg, which carries private→private correctly) and

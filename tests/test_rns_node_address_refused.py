@@ -214,3 +214,83 @@ def test_private_node_address_table(content, expected):
 @pytest.mark.parametrize("network", ["meshcore", "rns", "", "Meshtastic?"])
 def test_only_the_meshtastic_marker_reads_as_public(network):
     assert private_node_address(f"{NODE} x", source_network=network) == "!b29fa244"
+
+
+# ── "@name text": private, so refused ONLY where it would reach a channel
+# (operator 2026-12-23) ──
+
+def _no_reply_leg(b, how):
+    if how == "off":
+        b.config.meshcore.dm_replies_enabled = False
+    elif how == "no radio":
+        b._meshcore_handler = None
+    else:                               # a handler that cannot carry a reply
+        b._meshcore_handler = SimpleNamespace()
+
+
+@pytest.mark.parametrize("how", ["off", "no radio", "cannot"])
+def test_a_name_message_with_no_reply_leg_reaches_no_channel(b, how):
+    _no_reply_leg(b, how)
+    _receive(b, _lxm("@BORG secret"))
+    assert b.wire == []
+    assert b.stats["rns_to_mesh_name_refused"] == 1
+    (n,) = b.notices
+    text = n.content.lower()
+    assert "not sent" in text and "before the @" in text   # how to go public
+    assert "secret" not in text and "ack" not in text
+
+
+@pytest.mark.parametrize("text", ["  @BORG secret", "@BORG\nsecret",
+                                  "@" + "B" * 40 + " secret"])
+def test_every_shape_of_a_name_message_stays_off_the_channels(b, text):
+    b.config.meshcore.dm_replies_enabled = False
+    _receive(b, _lxm(text))
+    assert b.wire == [] and len(b.notices) == 1
+
+
+def test_an_unverified_name_message_is_refused_and_nobody_is_told(b):
+    b.config.meshcore.dm_replies_enabled = False
+    _receive(b, _lxm("@BORG secret", verified=False))
+    assert b.wire == [] and not b.notices
+    (ctx, outcome, reason), _ = b._meshcore_handler.record_dm_refusal.call_args
+    from gateway.node_address_refusal import NAME_REASON
+    assert (ctx, outcome, reason) == (
+        {"contact": "BORG", "origin": "?872ea45d"}, "not_sent", NAME_REASON)
+
+
+@pytest.mark.parametrize("text", ["@BORG secret", "  @BORG secret"])
+def test_a_name_message_still_goes_to_the_reply_leg_when_it_is_on(b, text):
+    replies = []
+    b._bridge_dm_reply = lambda parsed, *a, **k: replies.append(parsed)
+    _receive(b, _lxm(text))
+    assert [(r.contact_query, r.reply_text) for r in replies] == [
+        ("BORG", "secret")]
+    assert b.wire == [] and not b.notices
+
+
+@pytest.mark.parametrize("lxm", [
+    _lxm("ask @BORG about it"), _lxm("@BORG"), _lxm("73 all"),
+    _lxm("@moc3 ACK!", source=MOC_GW,
+         fields={"meshforge_source_network": "meshtastic"}),
+    _lxm("[meshtastic ch2:!abc] @moc3 hi", source=MOC_GW),
+])
+def test_public_text_is_untouched_when_replies_are_off(b, lxm):
+    b.config.meshcore.dm_replies_enabled = False
+    _receive(b, lxm)
+    assert b.wire and not b.notices
+
+
+def test_a_name_relayed_by_a_peer_is_refused_and_the_peer_is_not_told(b):
+    from gateway.dm_notice_router import notice_route
+    b.config.meshcore.dm_replies_enabled = False
+    _receive(b, _lxm("@BORG secret", source=MOC_GW,
+                     fields={"meshforge_relayed_by": MOC_GW.hex()}))
+    assert b.wire == []
+    assert notice_route(
+        b.notices[0].metadata["dm_reply_notice"]["requester"])[0] == "held"
+
+
+def test_the_name_reason_is_recordable():
+    from gateway.dm_delivery import reason_word
+    from gateway.node_address_refusal import NAME_REASON
+    assert reason_word(NAME_REASON) == NAME_REASON
