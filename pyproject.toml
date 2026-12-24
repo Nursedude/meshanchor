@@ -53,6 +53,9 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 
+# Keep ONE previous run dir, not pytest's default 3: /tmp is RAM (MF 2026-12-14).
+tmp_path_retention_count = 1
+
 # Useful options
 addopts = [
     "-v",

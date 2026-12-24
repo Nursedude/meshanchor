@@ -40,6 +40,7 @@ MESHANCHOR_CI = os.environ.get('MESHANCHOR_CI', 'false').lower() == 'true'
 from tests.host_fence import _install_sudo_fence  # noqa: E402
 from tests.host_fence import _release_log as _fence_release_log  # noqa: E402
 from tests import radio_exec_fence  # noqa: E402  (MF 12-07 live-radio write)
+from tests import basetemp_clean  # noqa: E402
 from tests.host_fence import _report_lines as _fence_report_lines  # noqa: E402
 
 
@@ -56,6 +57,7 @@ def pytest_unconfigure(config):
     _uninstall = getattr(config, "_mf_radio_exec_uninstall", None)
     if _uninstall is not None:
         _uninstall()
+    basetemp_clean.clean(config, getattr(config, "_mf_exitstatus", 1))
 
 
 def pytest_report_header(config):
@@ -94,6 +96,7 @@ def pytest_sessionfinish(session, exitstatus):
       mutates `threading.excepthook` on import. Restore it here so the
       hook doesn't leak into later tooling that shares the process.
     """
+    session.config._mf_exitstatus = int(exitstatus)
     try:
         from utils.event_bus import event_bus
         event_bus.shutdown()
