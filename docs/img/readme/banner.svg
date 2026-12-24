@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" font-family="Segoe UI,Helvetica,Arial,DejaVu Sans,sans-serif">
+<title>A MeshCore radio bridged by one MeshAnchor box to optional Reticulum and Meshtastic networks</title>
+<rect width="1280" height="400" rx="16" fill="#0e1726"/>
+<text x="56" y="150" font-size="46" fill="#eef3fa" text-anchor="start" font-weight="700">Your MeshCore radio,</text>
+<text x="56" y="206" font-size="46" fill="#eef3fa" text-anchor="start" font-weight="700">with somewhere</text>
+<text x="56" y="262" font-size="46" fill="#ffb84d" text-anchor="start" font-weight="700">to go.</text>
+<text x="56" y="316" font-size="21" fill="#a9bad3" text-anchor="start" font-weight="400">Run it, watch it, map it, and bridge it out</text>
+<text x="56" y="345" font-size="21" fill="#a9bad3" text-anchor="start" font-weight="400">to the meshes your site already uses.</text>
+<line x1="690" y1="90" x2="660" y2="200" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="660" y1="200" x2="745" y2="150" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="690" y1="90" x2="745" y2="150" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="745" y1="150" x2="770" y2="262" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="770" y1="262" x2="680" y2="320" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="660" y1="200" x2="680" y2="320" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="745" y1="150" x2="680" y2="320" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="770" y1="262" x2="780" y2="345" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<line x1="680" y1="320" x2="780" y2="345" stroke="#ffb84d" stroke-width="2" opacity=".45"/>
+<circle cx="690" cy="90" r="16" fill="#ffb84d" opacity=".16"/><circle cx="690" cy="90" r="9" fill="#ffb84d"/>
+<circle cx="660" cy="200" r="16" fill="#ffb84d" opacity=".16"/><circle cx="660" cy="200" r="9" fill="#ffb84d"/>
+<circle cx="745" cy="150" r="16" fill="#ffb84d" opacity=".16"/><circle cx="745" cy="150" r="9" fill="#ffb84d"/>
+<circle cx="770" cy="262" r="16" fill="#ffb84d" opacity=".16"/><circle cx="770" cy="262" r="9" fill="#ffb84d"/>
+<circle cx="680" cy="320" r="16" fill="#ffb84d" opacity=".16"/><circle cx="680" cy="320" r="9" fill="#ffb84d"/>
+<circle cx="780" cy="345" r="16" fill="#ffb84d" opacity=".16"/><circle cx="780" cy="345" r="9" fill="#ffb84d"/>
+<path d="M 765 155 Q 815 178 848 205" stroke="#ffb84d" stroke-width="3.5" fill="none"/>
+<rect x="850" y="160.96" width="164" height="118.08" rx="12" fill="#17243b" stroke="#6cb2ff" stroke-width="2.5"/>
+<text x="932" y="216" font-size="22" fill="#eef3fa" text-anchor="middle" font-weight="700">MeshAnchor</text>
+<text x="932" y="244" font-size="18" fill="#a9bad3" text-anchor="middle" font-weight="400">one Pi</text>
+<line x1="1130" y1="110" x2="1205" y2="85" stroke="#b197fc" stroke-width="2" opacity=".45"/>
+<line x1="1205" y1="85" x2="1190" y2="165" stroke="#b197fc" stroke-width="2" opacity=".45"/>
+<line x1="1130" y1="110" x2="1190" y2="165" stroke="#b197fc" stroke-width="2" opacity=".45"/>
+<circle cx="1130" cy="110" r="16" fill="#b197fc" opacity=".16"/><circle cx="1130" cy="110" r="9" fill="#b197fc"/>
+<circle cx="1205" cy="85" r="16" fill="#b197fc" opacity=".16"/><circle cx="1205" cy="85" r="9" fill="#b197fc"/>
+<circle cx="1190" cy="165" r="16" fill="#b197fc" opacity=".16"/><circle cx="1190" cy="165" r="9" fill="#b197fc"/>
+<line x1="1130" y1="300" x2="1205" y2="275" stroke="#2ee6b6" stroke-width="2" opacity=".45"/>
+<line x1="1205" y1="275" x2="1195" y2="350" stroke="#2ee6b6" stroke-width="2" opacity=".45"/>
+<line x1="1130" y1="300" x2="1195" y2="350" stroke="#2ee6b6" stroke-width="2" opacity=".45"/>
+<circle cx="1130" cy="300" r="16" fill="#2ee6b6" opacity=".16"/><circle cx="1130" cy="300" r="9" fill="#2ee6b6"/>
+<circle cx="1205" cy="275" r="16" fill="#2ee6b6" opacity=".16"/><circle cx="1205" cy="275" r="9" fill="#2ee6b6"/>
+<circle cx="1195" cy="350" r="16" fill="#2ee6b6" opacity=".16"/><circle cx="1195" cy="350" r="9" fill="#2ee6b6"/>
+<path d="M 1016 200 Q 1060 170 1110 118" stroke="#b197fc" stroke-width="3" fill="none" stroke-dasharray="8 7"/>
+<path d="M 1016 242 Q 1060 262 1110 293" stroke="#2ee6b6" stroke-width="3" fill="none" stroke-dasharray="8 7"/>
+<text x="722" y="48" font-size="22" fill="#ffb84d" text-anchor="middle" font-weight="600">MeshCore</text>
+<text x="1244" y="48" font-size="20" fill="#b197fc" text-anchor="end" font-weight="600">Reticulum (optional)</text>
+<text x="1244" y="232" font-size="20" fill="#2ee6b6" text-anchor="end" font-weight="600">Meshtastic (optional)</text>
+</svg>

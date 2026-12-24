@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" font-family="Segoe UI,Helvetica,Arial,DejaVu Sans,sans-serif">
+<title>How a directed reply reaches one MeshCore contact and how the result comes back</title>
+<rect width="1280" height="420" rx="16" fill="#0e1726"/>
+<text x="36" y="48" font-size="28" fill="#eef3fa" text-anchor="start" font-weight="700">Answer one MeshCore contact from another mesh</text>
+<rect x="36" y="90" width="300" height="300" rx="12" fill="#17243b" stroke="#2ee6b6" stroke-width="2.5"/>
+<text x="186.0" y="132" font-size="25" fill="#eef3fa" text-anchor="middle" font-weight="700">Meshtastic or RNS</text>
+<text x="186.0" y="162" font-size="19" fill="#a9bad3" text-anchor="middle" font-weight="400">you type</text>
+<rect x="490" y="90" width="300" height="300" rx="12" fill="#17243b" stroke="#6cb2ff" stroke-width="2.5"/>
+<text x="640.0" y="132" font-size="25" fill="#eef3fa" text-anchor="middle" font-weight="700">MeshAnchor</text>
+<text x="640.0" y="162" font-size="19" fill="#a9bad3" text-anchor="middle" font-weight="400">finds the contact</text>
+<rect x="944" y="90" width="300" height="300" rx="12" fill="#17243b" stroke="#ffb84d" stroke-width="2.5"/>
+<text x="1094.0" y="132" font-size="25" fill="#eef3fa" text-anchor="middle" font-weight="700">MeshCore contact</text>
+<text x="1094.0" y="162" font-size="19" fill="#a9bad3" text-anchor="middle" font-weight="400">gets a private DM</text>
+<rect x="56" y="200" width="260" height="46" rx="8" fill="#0e1726" stroke="#2ee6b6" stroke-width="1.5"/>
+<text x="186.0" y="230" font-size="20" fill="#eef3fa" text-anchor="middle" font-weight="400">@Contact on my way</text>
+<rect x="510" y="200" width="260" height="46" rx="8" fill="#0e1726" stroke="#6cb2ff" stroke-width="1.5"/>
+<text x="640.0" y="230" font-size="20" fill="#eef3fa" text-anchor="middle" font-weight="400">exact name or key prefix</text>
+<rect x="964" y="200" width="260" height="46" rx="8" fill="#0e1726" stroke="#ffb84d" stroke-width="1.5"/>
+<text x="1094.0" y="230" font-size="20" fill="#eef3fa" text-anchor="middle" font-weight="400">from you: on my way</text>
+<rect x="56" y="310" width="260" height="46" rx="8" fill="#0e1726" stroke="#2ee6b6" stroke-width="1.5"/>
+<text x="186.0" y="340" font-size="20" fill="#eef3fa" text-anchor="middle" font-weight="400">RNS: private notice</text>
+<text x="186" y="378" font-size="17" fill="#a9bad3" text-anchor="middle" font-weight="400">Meshtastic: kept on the box</text>
+<rect x="510" y="310" width="260" height="46" rx="8" fill="#0e1726" stroke="#6cb2ff" stroke-width="1.5"/>
+<text x="640.0" y="340" font-size="20" fill="#eef3fa" text-anchor="middle" font-weight="400">ties ACK to the DM</text>
+<rect x="964" y="310" width="260" height="46" rx="8" fill="#0e1726" stroke="#ffb84d" stroke-width="1.5"/>
+<text x="1094.0" y="340" font-size="20" fill="#eef3fa" text-anchor="middle" font-weight="400">path-ACK</text>
+<line x1="344" y1="223" x2="470.8" y2="223.0" stroke="#2ee6b6" stroke-width="3.5"/><polygon points="482,223 469.4,216.9 469.4,229.1" fill="#2ee6b6"/>
+<line x1="798" y1="223" x2="924.8" y2="223.0" stroke="#ffb84d" stroke-width="3.5"/><polygon points="936,223 923.4,216.9 923.4,229.1" fill="#ffb84d"/>
+<line x1="936" y1="333" x2="809.2" y2="333.0" stroke="#ffb84d" stroke-width="3.5"/><polygon points="798,333 810.6,339.1 810.6,326.9" fill="#ffb84d"/>
+<line x1="482" y1="333" x2="355.2" y2="333.0" stroke="#2ee6b6" stroke-width="3.5"/><polygon points="344,333 356.6,339.1 356.6,326.9" fill="#2ee6b6"/>
+<text x="413" y="206" font-size="18" fill="#a9bad3" text-anchor="middle" font-weight="400">bridge</text>
+<text x="867" y="206" font-size="18" fill="#a9bad3" text-anchor="middle" font-weight="400">DM</text>
+<text x="867" y="362" font-size="18" fill="#a9bad3" text-anchor="middle" font-weight="400">ACK</text>
+<text x="413" y="362" font-size="18" fill="#a9bad3" text-anchor="middle" font-weight="400">result</text>
+</svg>

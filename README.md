@@ -1,6 +1,11 @@
 # MeshAnchor
 
 <p align="center">
+  <img src="docs/img/readme/banner.svg" width="100%"
+       alt="Your MeshCore radio, with somewhere to go: a MeshCore mesh linked to one Raspberry Pi running MeshAnchor, with optional bridges to Reticulum and Meshtastic"/>
+</p>
+
+<p align="center">
   <strong>MeshCore Network Operations Center</strong><br>
   <em>Anchor. Bridge. Monitor.</em>
 </p>
@@ -35,6 +40,14 @@ It runs on **one box**. No cloud, no subscriptions, no account.
 ```bash
 scripts/meshanchor-launcher.sh
 ```
+
+| Main menu | Optional gateways |
+|:---:|:---:|
+| <img src="docs/img/readme/tui_main_menu.svg" alt="The MeshAnchor NOC v0.4.0-beta main menu in a terminal: 1 Dashboard, 2 MeshCore, 3 RF and SDR, 4 Maps and Viz, 5 Configuration, 6 System, then Tactical Ops, Quick Actions, Emergency Mode, About and Exit"> | <img src="docs/img/readme/tui_optional_gateways_menu.svg" alt="The Optional Gateways menu: 18 tools, including Meshtastic, RNS, the gateway bridge, gateway pre-flight, AREDN, messaging, MQTT monitor and NomadNet"> |
+
+<p align="center"><em>The TUI (<strong>Inherited</strong> from MeshForge): real whiptail, rendered to SVG with no radio and no live box
+by MeshForge's capture script. Captured 2026-12-22. A menu lists what is there, not what is proven: statuses are in
+<a href="docs/capabilities.md">capabilities</a>.</em></p>
 
 **Built for:** MeshCore developers, RF engineers, network operators, amateur
 radio operators, and emergency comms planners.
@@ -85,6 +98,13 @@ yours.
 | **RF engineering** | Link budget, Fresnel zone, FSPL, coverage maps, NOAA space weather | — |
 | **AI diagnostics** | Offline knowledge base; optional AI assist with your own Claude API key or subscription | — |
 | **Prometheus** | 50+ metrics on a scrape endpoint | — |
+
+<p align="center">
+  <img src="docs/img/readme/dm_reply_path.svg" width="100%"
+       alt="A directed reply. Someone on Meshtastic or RNS types @Contact on my way. MeshAnchor finds the contact by exact name or key prefix and sends a private MeshCore DM. The contact's path-ACK comes back and MeshAnchor ties it to the DM. A direct RNS sender gets a private notice; for a Meshtastic sender the result is kept on the box"/>
+  <br><em>Directed DM replies. The DM and its path-ACK were <strong>Field-Validated</strong>
+  2026-08-29; private-only notices came later (2026-12-12). A diagram, not a measurement.</em>
+</p>
 
 Optional add-on, installed from the TUI when you want it: **NomadNet**, a
 terminal LXMF client for Reticulum users.
@@ -165,7 +185,7 @@ field-validated as described ([CHANGELOG](CHANGELOG.md#040-beta---2026-11-19)):
 - **CS-1 observer** *(OFF by default)* — on-air packets to the local MQTT broker
   for CoreScope; its status line in the TUI never reads healthy when it can't see
 
-The test suite (live count: `python3 -m pytest tests/ --co -q`) spans <!--STAT:testfiles-->445<!--/STAT--> test files.
+The test suite (live count: `python3 -m pytest tests/ --co -q`) spans <!--STAT:testfiles-->446<!--/STAT--> test files.
 
 **Full inventory, with proven vs. unvalidated called out:
 [docs/capabilities.md](docs/capabilities.md)**
