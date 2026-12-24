@@ -839,6 +839,19 @@ class TestR1cReviewR1(_Base):
         self._reply(handler, dest="zz")
         (text,) = _drain(handler)
         assert "6 hex" not in text and "no MeshCore contact matching 'zz'" in text
+        assert "@mt:" not in text          # from the mesh: keep it short
+
+    def test_an_rns_sender_learns_how_a_meshtastic_node_is_written_to(
+            self, handler, store):
+        self._wire(handler, AsyncMock(), contacts=[P4])
+        asyncio.run(handler._send_message(
+            "hi", destination="zz", reply_ctx={
+                "contact": "zz", "origin": "872ea45d",
+                "requester": {"leg": "rns", "lxmf": "872ea45d" + "0" * 24,
+                              "relayed": False, "via": None}}))
+        (text,) = _drain(handler)
+        assert "'zz'" in text and "@mt:name" in text
+        assert "ack" not in text.lower()
 
 
 class TestR1cNoticeMetadataStaysExternal(_Base):

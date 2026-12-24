@@ -373,6 +373,11 @@ class MeshCoreOutboundMixin:
                     # originating mesh the address didn't resolve.
                     hint = (f" (a key address needs at least {HEX_MIN} hex "
                             f"characters)" if short else "")
+                    asked = reply_ctx.get("requester")
+                    if isinstance(asked, dict) and asked.get("leg") == "rns":
+                        # he has room for it, and no channel reads it
+                        hint += (". A Meshtastic node is written to as "
+                                 "@mt:name, through a MeshForge gateway")
                     self._emit_dm_notice(
                         f"✗ no MeshCore contact matching "
                         f"'{notice_name(destination)}'{hint} — reply not "

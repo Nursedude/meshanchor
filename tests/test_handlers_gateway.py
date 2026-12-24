@@ -103,17 +103,18 @@ class TestGatewayStatus:
         h = _make_gateway()
         config = _make_mock_config()
         h._show_gateway_status(config)
-        text = h.ctx.dialog.last_msgbox_text
+        text = h.ctx.dialog.last_textbox_text
         assert "localhost" in text
         assert "bidirectional" in text
         assert "meshanchor_gateway" in text  # RNS identity
+        assert "@mc:name" in text            # how to write to one person
 
     def test_show_status_mqtt_mode(self):
         h = _make_gateway()
         config = _make_mock_config()
         config.bridge_mode = "mqtt_bridge"
         h._show_gateway_status(config)
-        text = h.ctx.dialog.last_msgbox_text
+        text = h.ctx.dialog.last_textbox_text
         assert "mqtt.meshtastic.org" in text
 
     def test_show_status_disabled(self):
@@ -121,7 +122,7 @@ class TestGatewayStatus:
         config = _make_mock_config()
         config.enabled = False
         h._show_gateway_status(config)
-        text = h.ctx.dialog.last_msgbox_text
+        text = h.ctx.dialog.last_textbox_text
         assert "False" in text  # Enabled: False
 
 

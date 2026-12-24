@@ -23,6 +23,11 @@ switched off, no MeshCore radio, a handler without them) and the text would
 fall through to the channels (operator 2026-12-23). Chat users read ``@name``
 as a public mention, so that notice also says how to post publicly.
 
+``@mt:`` / ``@mc:`` / ``@rns:`` name the network (net_prefix.py): ``@mc:`` is
+that same DM, the other two are refused with the way that works. So is a bare
+name that a Meshtastic node here has: the DM leg would look for a MeshCore
+contact whose name is, or starts with, the same letters.
+
 Host attrs: ``_consumed_by_dm_leg`` / ``_dm_requester`` / ``_route_dm_notice`` (MeshCoreBridgeMixin),
 ``stats``, ``_stats_lock``, ``_meshcore_handler``.
 """
@@ -34,7 +39,10 @@ from typing import Any, Optional
 
 from .base_handler import strip_unverified_mark
 from .dm_notice_router import notice_route
-from .meshcore_dm_reply import DirectedReply, notice_name
+from .meshcore_contact_match import norm_name
+from .meshcore_dm_reply import (
+    NAME_WITHHELD, DirectedReply, notice_name, peel_tags)
+from .net_prefix import incomplete_text, rns_text, split_net
 from .notice_limit import NoticeLimit
 
 logger = logging.getLogger(__name__)
@@ -42,9 +50,14 @@ logger = logging.getLogger(__name__)
 #: The row's reason — a ``reason_word`` (the store refuses free text).
 REASON = "private to a Meshtastic node - unsupported"
 NAME_REASON = "private reply - no private way to deliver it"
+RNS_REASON = "for an RNS address - write to it directly"
+INCOMPLETE_REASON = "private address with no name or no text"
+CLASH_REASON = "private - a Meshtastic node has that name"
 _NAME_RE = re.compile(r"\s*@(\S+)\s+\S")
 NAME_SHOWN_MAX = 32
 _NODE_ADDR_RE = re.compile(r"\s*@(![0-9A-Za-z]{1,31})")
+_NET_RE = re.compile(r"\s*@((?:mt|mc|rns):\S*)(\s+\S)?",
+                     re.IGNORECASE | re.ASCII)
 
 
 def private_node_address(content: Any, *,
@@ -73,6 +86,21 @@ def private_name(content: Any, *, source_network: Any) -> Optional[str]:
     return m.group(1)[:NAME_SHOWN_MAX] if m is not None else None
 
 
+def private_net(content: Any, *, source_network: Any):
+    """(network, name, has text) of an ``@mt:`` / ``@mc:`` / ``@rns:`` RNS
+    message, or None when it is not that shape or was already public on
+    Meshtastic. A "[…]" before it does not make it public: the reply parser
+    looks past those too, and what it leaves goes to the channels. PURE."""
+    if not isinstance(content, str) or source_network == "meshtastic":
+        return None
+    m = _NET_RE.match(peel_tags(strip_unverified_mark(content))[0])
+    return (*split_net(m.group(1)), bool(m.group(2))) if m else None
+
+
+def _write(shown: str) -> str:
+    return "name" if shown == NAME_WITHHELD else shown
+
+
 KEY_AGAIN_S, KEY_ASKS_PER_HOUR = 60.0, 6
 UNLISTED_AGAIN_S, UNLISTED_PER_HOUR = 86400.0, 6
 UNLISTED_TEXT = (
@@ -91,22 +119,10 @@ class NodeAddressRefusalMixin:
         meta = getattr(msg, "metadata", None) or {}
         content = getattr(msg, "content", None)
         network = meta.get("lxmf_source_network")
-        to = private_node_address(content, source_network=network)
-        if to is not None:
-            stat, reason = "rns_to_mesh_node_address_refused", REASON
-            text = (f"✗ Not sent: this MeshAnchor gateway cannot send a "
-                    f"private message to one Meshtastic node "
-                    f"({notice_name(to)}), and it was not put on any channel. "
-                    f"Send it through a MeshForge gateway.")
-        else:
-            to = private_name(content, source_network=network)
-            if to is None or self._consumed_by_dm_leg(msg):
-                return False
-            stat, reason = "rns_to_mesh_name_refused", NAME_REASON
-            text = (f"✗ Not sent: a message that starts with @name is "
-                    f"private, and this gateway could not send it privately to "
-                    f"{notice_name(to)}. It was not put on any channel. To "
-                    f"post it for everyone, put a word before the @.")
+        refusal = self._refusal(msg, content, network)
+        if refusal is None:
+            return False
+        to, stat, reason, text = refusal
         with self._stats_lock:
             self.stats[stat] = self.stats.get(stat, 0) + 1
         verified = meta.get("source_verified") is True
@@ -120,6 +136,58 @@ class NodeAddressRefusalMixin:
             logger.warning(f"private-message refusal not reported: "
                            f"{type(e).__name__}")
         return True
+
+    def _refusal(self, msg: Any, content: Any, network: Any):
+        """(to, counter, reason, notice), or None = not ours to refuse."""
+        name_stat = "rns_to_mesh_name_refused"
+        to = private_node_address(content, source_network=network)
+        addressed = private_net(content, source_network=network)
+        net = None
+        if addressed is not None:
+            net, typed, has_text = addressed
+            to = typed[:NAME_SHOWN_MAX]
+            if not (to and has_text):
+                return (to or f"{net}:", name_stat, INCOMPLETE_REASON,
+                        incomplete_text(net))
+            if net == "rns":
+                return to, name_stat, RNS_REASON, rns_text(typed)
+        if net == "mt" or (net is None and to is not None):
+            shown = notice_name(to)
+            how = "" if to.startswith("!") else f" as @mt:{_write(shown)}"
+            return to, "rns_to_mesh_node_address_refused", REASON, (
+                f"✗ Not sent: this MeshAnchor gateway cannot send a "
+                f"private message to one Meshtastic node "
+                f"({shown}), and it was not put on any channel. "
+                f"Send it{how} through a MeshForge gateway.")
+        if net is None:
+            to = private_name(content, source_network=network)
+            if to is None:
+                return None
+            if self._is_meshtastic_name(to):
+                shown = notice_name(to)
+                return to, name_stat, CLASH_REASON, (
+                    f"✗ Not sent: {shown} is a Meshtastic node here, and may "
+                    f"be a MeshCore contact too. It was not put on any "
+                    f"channel. Write @mc:{_write(shown)} for the MeshCore "
+                    f"contact, or @mt:{_write(shown)} through a MeshForge gateway for the "
+                    f"Meshtastic node.")
+        if self._consumed_by_dm_leg(msg):
+            return None
+        text = (f"✗ Not sent: a message that starts with @name is "
+                f"private, and this gateway could not send it privately to "
+                f"{notice_name(to)}. It was not put on any channel.")
+        if net is None:
+            text += " To post it for everyone, put a word before the @."
+        return to, name_stat, NAME_REASON, text
+
+    def _is_meshtastic_name(self, name: str) -> bool:
+        """A failed lookup reads as no: the DM leg is private either way."""
+        try:
+            return len(self.node_tracker.get_nodes_by_short_name(
+                norm_name(name))) > 0     # as the contact matcher reads it
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Meshtastic name lookup failed: {type(e).__name__}")
+            return False
 
     def _tell_refused(self, msg: Any, to: str, who: str, verified: bool,
                       reason: str, text: str) -> None:

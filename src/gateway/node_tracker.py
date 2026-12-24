@@ -563,6 +563,17 @@ class UnifiedNodeTracker:
                     return node
             return None
 
+    def get_nodes_by_short_name(self, short_name: str) -> List[UnifiedNode]:
+        """Every Meshtastic node with this short_name (case-insensitive).
+        Names are 4 characters and not unique: several is ordinary."""
+        target = (short_name or "").strip().lower()
+        if not target:
+            return []
+        with self._lock:
+            return [n for n in self._nodes.values()
+                    if n.meshtastic_id
+                    and (n.short_name or "").lower() == target]
+
     def get_node_by_rns_hash(self, rns_hash: bytes) -> Optional[UnifiedNode]:
         """Get a node by its RNS destination hash"""
         with self._lock:

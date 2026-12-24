@@ -26,7 +26,9 @@ import math
 import re
 import time
 import unicodedata
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+
+from .net_prefix import split_net
 
 # Bounded tag peeling: content arriving over the bridge carries 1-3 leading
 # wire tags (e.g. "[RNS:627f] [meshtastic ch2:!abc] @p4 hi"); 4 is headroom,
@@ -43,13 +45,28 @@ _MESH_SENDER_RE = re.compile(r'^(?:meshtastic\s+ch\d+|Mesh):(.+)$', re.IGNORECAS
 # "@<contact> <text>": contact is one whitespace-free token (MeshCore
 # adv_names with spaces can be addressed by pubkey prefix instead); the text
 # must be non-empty — a bare "@name" is not a reply.
-_AT_RE = re.compile(r'^@(\S{1,32})\s+(\S[\s\S]*)$')
+# "@mc:" before the name is not part of it (net_prefix.py).
+_AT_RE = re.compile(r'^@((?:[mM][cC]:)?\S{1,32})\s+(\S[\s\S]*)$')
 
 
 class DirectedReply(NamedTuple):
     contact_query: str   # what to match against contacts (name or pubkey prefix)
     reply_text: str      # the reply body, tags and @-address stripped
     origin_label: str    # best available sender identity ('' when unknown)
+
+
+def peel_tags(content: str) -> Tuple[str, str]:
+    """(text after the leading wire tags, the mesh sender they name or '')."""
+    body, origin = content, ""
+    for _ in range(_MAX_LEADING_TAGS):
+        m = _TAG_RE.match(body)
+        if not m:
+            break
+        sender = _MESH_SENDER_RE.match(m.group(1))
+        if sender:
+            origin = sender.group(1).strip()
+        body = body[m.end():]
+    return body, origin
 
 
 def parse_directed_reply(content: str) -> Optional[DirectedReply]:
@@ -62,21 +79,16 @@ def parse_directed_reply(content: str) -> Optional[DirectedReply]:
     """
     if not content:
         return None
-    body = content
-    origin = ""
-    for _ in range(_MAX_LEADING_TAGS):
-        m = _TAG_RE.match(body)
-        if not m:
-            break
-        tag = m.group(1)
-        sender = _MESH_SENDER_RE.match(tag)
-        if sender:
-            origin = sender.group(1).strip()
-        body = body[m.end():]
+    body, origin = peel_tags(content)
     at = _AT_RE.match(body.lstrip())   # a typed leading space is not public
     if not at:
         return None
-    if at.group(1).startswith('!'):
+    net, name = split_net(at.group(1))
+    if net in ("mt", "rns") or not name:
+        # for another network, or for nobody. From RNS it is refused before
+        # this; from Meshtastic everyone has read it already: chatter.
+        return None
+    if net is None and name.startswith('!'):
         # "@!hex" is Meshtastic node-id addressing, never a MeshCore contact
         # (no adv_name or pubkey hex starts with '!'). Claiming it produced a
         # guaranteed-✗ notice per bot ack ('@!b29fa244 …', Borg, 2026-08-29);
@@ -84,7 +96,7 @@ def parse_directed_reply(content: str) -> Optional[DirectedReply]:
         # a bot reply already public on Meshtastic stays channel chatter.
         return None
     return DirectedReply(
-        contact_query=at.group(1),
+        contact_query=name,
         reply_text=at.group(2).strip(),
         origin_label=origin,
     )

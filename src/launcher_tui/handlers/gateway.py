@@ -191,6 +191,9 @@ class GatewayHandler(BaseHandler):
             f"  Interval:   {config.telemetry.update_interval}s",
         ])
 
+        from gateway.net_prefix import HOW_TO_LINES
+        lines.extend(["", *HOW_TO_LINES])
+
         # Circuit breaker status for gateway-related services
         try:
             registries = get_all_registries()
@@ -210,7 +213,8 @@ class GatewayHandler(BaseHandler):
             # (S7, #74-#77).
             lines.extend(["", f"CIRCUIT BREAKERS: (status unavailable: {e})"])
 
-        self.ctx.dialog.msgbox("Gateway Status", "\n".join(lines), width=50, height=25)
+        # textbox scrolls; a msgbox cuts what does not fit (as in MeshForge)
+        self.ctx.dialog.textbox("Gateway Status", "\n".join(lines), width=64, height=25)
 
     def _set_bridge_mode(self, config):
         """Set the bridge operating mode."""
