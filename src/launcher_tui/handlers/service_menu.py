@@ -671,10 +671,11 @@ class ServiceMenuHandler(BaseHandler):
         try:
             config_dir = Path('/etc/meshtasticd')
 
-            usb_config = config_dir / 'config.d' / 'usb-serial.yaml'
-            if usb_config.exists():
-                usb_config.unlink()
-                self.ctx.dialog.infobox("Fixing", "Removed usb-serial.yaml from config.d/")
+            from utils.meshtasticd_setup import remove_usb_config
+            ok, msg = remove_usb_config()
+            if not ok:
+                self.ctx.dialog.msgbox("Fix failed", msg)
+                return
 
             config_yaml = config_dir / 'config.yaml'
             needs_config = False
@@ -805,16 +806,16 @@ class ServiceMenuHandler(BaseHandler):
 
             # The package ships config.yaml, available.d/ and its own unit
             # (it runs as the meshtasticd user): fill gaps, replace nothing.
-            from utils.meshtasticd_setup import ensure_main_config, settle_unit
+            from utils.meshtasticd_setup import (
+                ensure_main_config, remove_usb_config, settle_unit, stays_running)
             problems = []
             ok, msg = ensure_main_config()
             if not ok:
                 problems.append(msg)
 
-            usb_config = Path('/etc/meshtasticd/config.d/usb-serial.yaml')
-            if usb_config.exists():
-                usb_config.unlink()
-                self.ctx.dialog.infobox("Installing", "Removed incorrect USB config")
+            ok, msg = remove_usb_config()
+            if not ok:
+                problems.append(msg)
 
             ok, unit_msg = settle_unit()
             if ok:
@@ -824,18 +825,27 @@ class ServiceMenuHandler(BaseHandler):
             else:
                 problems.append(unit_msg)
 
+            running = False
+            if not problems:
+                self.ctx.dialog.infobox("Installing", "Checking that meshtasticd stays up...")
+                running = stays_running()
+                if not running:
+                    problems.append(
+                        "meshtasticd was started but does not stay running. "
+                        "That is expected until your radio is selected.")
+
             next_step = (
-                "NEXT STEP: Select your HAT config. Until you do,\n"
-                "meshtasticd stops again unless it finds a radio itself.\n"
+                "NEXT STEP: Select your HAT config:\n"
                 "  ls /etc/meshtasticd/available.d/\n"
                 "  sudo cp /etc/meshtasticd/available.d/<your-hat>.yaml \\\n"
                 "         /etc/meshtasticd/config.d/\n"
                 "  sudo systemctl restart meshtasticd"
             )
             self.ctx.report_action(
-                not problems,
+                running,
                 "Success",
-                f"Native meshtasticd installed ({unit_msg}).\n\n" + next_step,
+                f"Native meshtasticd installed and running ({unit_msg}).\n\n"
+                "If you use a radio HAT and have not selected it yet:\n" + next_step,
                 "Installed — Setup NOT Finished",
                 "The meshtasticd package is installed, but its setup did not "
                 "finish:\n" + "\n".join(problems) + "\n\n" + next_step,

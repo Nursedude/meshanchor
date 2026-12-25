@@ -6,6 +6,7 @@ failed", and the next lines would have hidden the package's unit behind one
 that runs as root.
 """
 import ast
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +33,8 @@ def box(tmp_path, monkeypatch):
     etc = tmp_path / "etc"
     etc.mkdir()
     b = SimpleNamespace(conf=etc / "config.yaml", local=tmp_path / "local.service",
-                        pkg=tmp_path / "pkg.service", ran=[], fail=None)
+                        pkg=tmp_path / "pkg.service", ran=[], fail=None,
+                        hang=None, enabled=True, pids=["41"])
     b.conf.write_text("Lora:\n  Module: auto\n")
     b.pkg.write_text("[Service]\nUser=meshtasticd\n")
     monkeypatch.setattr(setup, "MAIN_CONFIG", b.conf)
@@ -48,9 +50,17 @@ def box(tmp_path, monkeypatch):
         b.ran.append(list(argv))
         if b.fail and b.fail in argv:
             return SimpleNamespace(returncode=1, stdout="", stderr="refused")
+        if b.hang and b.hang in argv:
+            raise subprocess.TimeoutExpired(argv, 30)
         if argv[0] == "rm":
             Path(argv[-1]).unlink()
+        if "is-enabled" in argv:
+            return SimpleNamespace(returncode=0 if b.enabled else 1, stdout="", stderr="")
+        if "MainPID" in argv:
+            pid = b.pids.pop(0) if len(b.pids) > 1 else b.pids[0]
+            return SimpleNamespace(returncode=0, stdout=pid + "\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="/usr/bin/meshtasticd", stderr="")
+    monkeypatch.setattr(setup.time, "sleep", lambda s: None)
     monkeypatch.setattr(setup, "_sudo_write", write)
     monkeypatch.setattr("subprocess.run", run)
     return b
@@ -87,8 +97,78 @@ def test_placeholder_gives_way_to_the_package_unit(box):
     box.local.write_text(PLACEHOLDER)
     assert setup.settle_unit()[0]
     assert not box.local.exists()
-    assert box.ran[1:] == [["systemctl", "daemon-reload"],
-                           ["systemctl", "reenable", "meshtasticd"]]
+    assert box.ran == [["systemctl", "is-enabled", "meshtasticd"],
+                       ["systemctl", "stop", "meshtasticd"],
+                       ["rm", "-f", str(box.local)],
+                       ["systemctl", "daemon-reload"],
+                       ["systemctl", "reenable", "meshtasticd"]]
+
+
+def test_the_repair_does_not_switch_on_start_at_boot(box):
+    box.local.write_text(PLACEHOLDER)
+    box.enabled = False
+    assert setup.settle_unit()[0]
+    assert not any("enable" in c or "reenable" in c for c in box.ran)
+
+
+@pytest.mark.parametrize("line", ["User=root", "ExecStart=/usr/bin/meshtasticd"])
+def test_a_dropin_that_picks_the_command_or_user_is_kept(box, line):
+    box.local.write_text(PLACEHOLDER)
+    folder = box.local.with_name(box.local.name + ".d")
+    folder.mkdir()
+    (folder / "20-gate.conf").write_text("[Service]\nExecStartPre=/bin/true\n")
+    (folder / "override.conf").write_text(f"[Service]\n{line}\n")
+    assert setup.settle_unit()[0]
+    assert box.local.exists() and box.ran == []
+
+
+def test_a_gate_dropin_does_not_keep_the_placeholder(box):
+    box.local.write_text(PLACEHOLDER)
+    folder = box.local.with_name(box.local.name + ".d")
+    folder.mkdir()
+    (folder / "20-gate.conf").write_text("[Service]\nExecStartPre=/bin/true\n")
+    assert setup.settle_unit()[0] and not box.local.exists()
+
+
+def test_a_masked_service_is_left_masked_and_said(box):
+    box.local.symlink_to("/dev/null")
+    ok, msg = setup.settle_unit()
+    assert not ok and "masked" in msg
+    assert box.local.is_symlink() and box.ran == []
+
+
+def test_empty_dangling_and_unreadable_units_are_never_removed(box, tmp_path):
+    box.local.write_text("")
+    assert setup.settle_unit()[0] and box.local.exists()
+    box.local.unlink()
+    box.local.symlink_to(tmp_path / "gone")
+    assert not setup.settle_unit()[0] and box.local.is_symlink()
+    box.local.unlink()
+    box.local.write_bytes(b"\xff\xfe")
+    assert not setup.settle_unit()[0] and box.local.exists()
+    assert box.ran == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("ExecStart=/bin/echo SPI radios require native", True),
+    ("ExecStart=/bin/echo a\nExecStart=/usr/bin/meshtasticd", False),
+    ("ExecStart=/usr/bin/meshtasticd --echo", False),
+    ("[Service]\n", False)])
+def test_what_counts_as_a_placeholder(text, expected):
+    assert setup.is_placeholder(text) is expected
+
+
+@pytest.mark.parametrize("pids, expected", [
+    (["41"], True), (["0"], False), (["41", "0"], False), (["41", "57"], False)])
+def test_running_means_the_same_process_after_a_wait(box, pids, expected):
+    box.pids = pids
+    assert setup.stays_running(0) is expected
+
+
+def test_privileged_commands_ask_for_privilege(box, monkeypatch):
+    monkeypatch.setattr(setup, "_sudo_cmd", lambda c: ["sudo"] + c)
+    setup._run(["systemctl", "daemon-reload"])
+    assert box.ran == [["sudo", "systemctl", "daemon-reload"]]
 
 
 def test_placeholder_stays_when_nothing_can_replace_it(box):
@@ -103,12 +183,15 @@ def test_no_unit_anywhere_is_a_failure(box):
     assert not setup.settle_unit()[0]
 
 
-@pytest.mark.parametrize("step", ["rm", "daemon-reload", "reenable"])
+@pytest.mark.parametrize("step", ["stop", "rm", "daemon-reload", "reenable"])
 def test_a_failed_step_is_reported(box, step):
     box.local.write_text(PLACEHOLDER)
     box.fail = step
     ok, msg = setup.settle_unit()
     assert not ok and "refused" in msg
+    box.local.write_text(PLACEHOLDER)
+    box.fail, box.hang = None, step
+    assert not setup.settle_unit()[0]
 
 
 def _install(box, enable=(True, "ok")):
@@ -118,10 +201,13 @@ def _install(box, enable=(True, "ok")):
     h.set_context(make_handler_context())
     h.ctx.dialog = MagicMock()
     en = MagicMock(return_value=enable)
-    real = Path
+    real_write = Path.write_text
+
+    def only_tmp(self, *a, **k):
+        assert not str(self).startswith("/etc"), f"wrote {self}"
+        return real_write(self, *a, **k)
     with patch.object(service_menu, "enable_service", en), \
-         patch.object(service_menu, "Path",
-                      lambda p: real(box.conf.parent) / "none" if "usb-serial" in str(p) else real(p)):
+         patch.object(Path, "write_text", only_tmp):
         h._install_native_meshtasticd()
     return h.ctx.dialog.msgbox.call_args.args[:2], en
 
@@ -129,7 +215,7 @@ def _install(box, enable=(True, "ok")):
 def test_a_finished_install_says_success(box):
     (title, text), en = _install(box)
     assert title == "Success", text
-    assert "stops again unless" in text and "available.d" in text
+    assert "package's own service" in text and "available.d" in text
     en.assert_called_once_with("meshtasticd", start=True)
     assert not box.local.exists()
 
@@ -137,6 +223,44 @@ def test_a_finished_install_says_success(box):
 def test_a_service_that_does_not_start_is_not_a_success(box):
     (title, text), _ = _install(box, enable=(False, "unit is masked"))
     assert title != "Success" and "unit is masked" in text
+
+
+def test_a_daemon_that_does_not_stay_up_is_not_a_success(box):
+    box.pids = ["41", "57"]
+    (title, text), _ = _install(box)
+    assert title != "Success" and "does not stay running" in text
+
+
+def _usb(box):
+    (box.conf.parent / "config.d").mkdir()
+    usb = box.conf.parent / "config.d" / "usb-serial.yaml"
+    usb.write_text("Serial:\n")
+    return usb
+
+
+def test_install_removes_the_usb_config_with_privilege(box):
+    usb = _usb(box)
+    (title, text), _ = _install(box)
+    assert title == "Success", text
+    assert not usb.exists() and ["rm", "-f", str(usb)] in box.ran
+
+
+def test_a_usb_config_that_stays_is_said(box):
+    _usb(box)
+    box.fail = "rm"
+    (title, text), en = _install(box)
+    assert title != "Success" and "was not removed" in text
+    en.assert_called_once()
+    (title, text), restart = _fix_spi(box, True)
+    assert title == "Fix failed" and "was not removed" in text
+    restart.assert_not_called()
+
+
+def test_a_config_that_cannot_be_written_is_said(box, monkeypatch):
+    box.conf.unlink()
+    monkeypatch.setattr(setup, "_sudo_write", lambda *a: (False, "read-only file system"))
+    (title, text), _ = _install(box)
+    assert title != "Success" and "read-only" in text
 
 
 def test_install_without_any_unit_starts_nothing(box):
@@ -193,8 +317,11 @@ def test_orchestrator_uses_the_package_unit_over_a_root_one(box):
         return SimpleNamespace(returncode=0, stdout="/usr/bin/meshtasticd", stderr="")
     with patch("subprocess.run", run), patch.object(orch, "_sudo_write") as write:
         assert o._fix_stale_placeholder("meshtasticd") is True
+        assert not box.local.exists()
+        box.local.write_text(PLACEHOLDER)
+        with patch.object(setup, "settle_unit", return_value=(False, "x")):
+            assert o._fix_stale_placeholder("meshtasticd") is False
     write.assert_not_called()
-    assert not box.local.exists()
 
 
 # --- the class: an import of a module that is not in this tree -------------
