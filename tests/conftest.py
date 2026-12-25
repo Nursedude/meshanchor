@@ -325,6 +325,33 @@ def _per_test_isolation_dir(_isolation_root):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_mosquitto_scan(_per_test_isolation_dir):
+    """The mosquitto config scan reads an empty tmp tree, never the box's real
+    /etc/mosquitto (MeshForge twin, 2026-12-04: the manager box carries a live
+    01-meshanchor.conf on 1883 and CI has no /etc/mosquitto, so a verdict
+    depended on the machine). A test that patches MESHANCHOR_CONF_PATH itself
+    still wins. Imported HERE so a lazy first import cannot slip past."""
+    try:
+        import utils.mosquitto_conf_scan  # noqa: F401
+    except Exception:            # minimal-deps profile — nothing to isolate
+        pass
+    etc_confd = _per_test_isolation_dir / "etc-mosquitto" / "conf.d"
+    saved = []
+    for name in ("utils.mosquitto_conf_scan", "src.utils.mosquitto_conf_scan"):
+        mod = sys.modules.get(name)
+        if mod is None or not hasattr(mod, "_default_conf_dir"):
+            continue
+        real = mod.MESHANCHOR_CONF_PATH
+        saved.append((mod, mod._default_conf_dir))
+        mod._default_conf_dir = (
+            lambda _m=mod, _r=real, _t=etc_confd:
+            _t if _m.MESHANCHOR_CONF_PATH == _r else _m.MESHANCHOR_CONF_PATH.parent)
+    yield
+    for mod, fn in saved:
+        mod._default_conf_dir = fn
+
+
+@pytest.fixture(autouse=True)
 def _isolate_node_cache_files(_per_test_isolation_dir):
     """Keep the node-cache writers out of the operator's live data directory.
 

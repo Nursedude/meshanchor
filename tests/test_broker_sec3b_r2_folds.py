@@ -38,7 +38,7 @@ HANDLER = ROOT / "src" / "launcher_tui" / "handlers" / "broker.py"
 def store(tmp_path):
     path = tmp_path / "broker_profiles.json"
     with patch("utils.broker_profiles._get_profiles_path", return_value=path), \
-            patch("utils.broker_profiles.sibling_listeners", return_value=[]):
+            patch("utils.mosquitto_conf_scan.sibling_listeners", return_value=[]):
         yield path
 
 
@@ -177,9 +177,11 @@ def test_sibling_listeners_finds_deploy_noc_file(tmp_path):
     (tmp_path / "02-other.conf").write_text("listener 8883\nport 1884\n")
     (tmp_path / "meshanchor.conf").write_text("listener 1883 localhost\n")   # ours
     (tmp_path / "README").write_text("listener 1883\n")                      # not *.conf
-    hits = bp.sibling_listeners(1883, tmp_path)
+    hits = bp._scan.sibling_listeners(1883, tmp_path)
     assert hits == [(str(tmp_path / "01-meshanchor.conf"), "listener 1883 127.0.0.1")]
-    assert bp.sibling_listeners(1884, tmp_path) == [(str(tmp_path / "02-other.conf"), "port 1884")]
+    assert bp._scan.sibling_listeners(1884, tmp_path) == [
+        (str(tmp_path / "02-other.conf"),
+         "port 1884 (opens mosquitto's default listener, port 1884, every interface)")]
 
 
 def test_install_refuses_on_a_sibling_listener_before_any_write(tmp_path):
@@ -188,7 +190,7 @@ def test_install_refuses_on_a_sibling_listener_before_any_write(tmp_path):
     (confd / "01-meshanchor.conf").write_text("listener 1883 127.0.0.1\n")
     p = create_private_profile(password="pw")
     with patch("utils.broker_profiles.os.geteuid", return_value=0), \
-            patch("utils.broker_profiles.MESHANCHOR_CONF_PATH", confd / "meshanchor.conf"), \
+            patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", confd / "meshanchor.conf"), \
             patch("utils.broker_profiles.atomic_write_text") as w, \
             patch("utils.broker_profiles.subprocess.run") as run, \
             patch("utils.broker_profiles.pwd.getpwnam") as getpw:
@@ -201,7 +203,7 @@ def test_install_refuses_on_a_sibling_listener_before_any_write(tmp_path):
 def test_installed_line_names_the_sibling_when_ours_is_absent():
     from handlers.broker import BrokerHandler
     p = create_private_profile(password="pw")
-    with patch("utils.broker_profiles.sibling_listeners",
+    with patch("utils.mosquitto_conf_scan.sibling_listeners",
                return_value=[("/etc/mosquitto/conf.d/01-meshanchor.conf",
                               "listener 1883 127.0.0.1")]):
         line = BrokerHandler._installed_line(p, ("absent", ""))

@@ -4,8 +4,8 @@ M-1: the install refusal told the operator to remove deploy_noc.sh's
      01-meshanchor.conf, and deploy_noc.sh put it back on its next run (and
      restarted mosquitto into the collision). It now skips its drop while the
      Broker Manager's meshanchor.conf exists.
-M-2: NOT folded — sibling_listeners checks conf.d listeners only; a listener
-     in the main config or a duplicated password_file/acl_file still stops
+M-2: half folded 2026-12-25 — the scan now reads the main config and its
+     include_dir files too; a duplicated password_file/acl_file still stops
      mosquitto. Named in SECURITY.md; next slice = an install that verifies
      the restart and restores the previous files on failure.
 L-2: a failed Activate left "Active: Yes" (set_active_profile now stages on
@@ -44,7 +44,7 @@ DEPLOY = ROOT / "scripts" / "deploy_noc.sh"
 def store(tmp_path):
     path = tmp_path / "broker_profiles.json"
     with patch("utils.broker_profiles._get_profiles_path", return_value=path), \
-            patch("utils.broker_profiles.sibling_listeners", return_value=[]):
+            patch("utils.mosquitto_conf_scan.sibling_listeners", return_value=[]):
         yield path
 
 
@@ -99,7 +99,7 @@ def test_deploy_noc_still_drops_and_restarts_on_a_fresh_box(tmp_path):
 def test_deploy_noc_checks_the_path_install_writes():
     m = re.search(r'mosquitto_tui_conf="\$\{MESHANCHOR_MOSQUITTO_TUI_CONF:-([^}]+)\}"',
                   DEPLOY.read_text())
-    assert m and m.group(1) == str(bp.MESHANCHOR_CONF_PATH), "two paths for one file (hfm #5)"
+    assert m and m.group(1) == str(bp._scan.MESHANCHOR_CONF_PATH), "two paths for one file (hfm #5)"
 
 
 # --- L-2: a failed activate changes nothing on screen ------------------------
@@ -203,12 +203,13 @@ def test_both_menu_entries_offer_the_repair(store, menu):
 
 # --- B03: an unreadable sibling is not a clear -------------------------------
 
-def test_an_unreadable_sibling_counts_as_a_clash(tmp_path):
+def test_an_unreadable_sibling_is_unknown_never_clear(tmp_path):
     f = tmp_path / "01-x.conf"
     f.write_text("listener 1883\n")
-    with patch.object(Path, "read_text", side_effect=PermissionError(13, "denied")):
-        hits = bp.sibling_listeners(1883, tmp_path)
-    assert hits and "unreadable" in hits[0][1]
+    with patch("utils.mosquitto_conf_scan.os.open", side_effect=PermissionError(13, "denied")):
+        state, hits = bp.port_claim(1883, tmp_path)
+    assert state == "unknown" and "unreadable" in hits[0][1]
+    assert "Refused" in bp.port_claim_refusal(1883, (state, hits))
 
 
 # --- L-7: reach lines agree with the installed line --------------------------
@@ -217,7 +218,7 @@ def test_reach_never_says_nothing_serves_when_a_sibling_does():
     from handlers.broker import BrokerHandler
     p = create_private_profile(password="pw")
     sib = [("/etc/mosquitto/conf.d/01-meshanchor.conf", "listener 1883 127.0.0.1")]
-    with patch("utils.broker_profiles.sibling_listeners", return_value=sib), \
+    with patch("utils.mosquitto_conf_scan.sibling_listeners", return_value=sib), \
             patch("utils.broker_profiles.installed_listener", return_value=("absent", "")):
         h, _ = _broker()
         text = "\n".join(h._reach_lines(p))

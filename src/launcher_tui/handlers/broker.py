@@ -324,48 +324,73 @@ class BrokerHandler(BaseHandler):
         return "Profile setting: LAN listener OFF"
 
     @staticmethod
-    def _installed_line(profile, installed=None) -> str:
-        """The INSTALLED listener, read from the file — the profile's
-        lan_listener is only intent. Unobservable says UNKNOWN, never
-        loopback (hfm #2)."""
-        from utils.broker_profiles import installed_listener
+    def _installed_line(profile, installed=None, claim=None) -> str:
+        """The INSTALLED listener, read from the file (review r1 #2) — the
+        profile's lan_listener is only intent. Unobservable says UNKNOWN,
+        never loopback (hfm #2). ``claim`` = port_claim(): who ELSE holds the
+        port — a clash says so in every state; a read failure says UNKNOWN,
+        never a clash."""
+        from utils.broker_profiles import installed_listener, port_claim
         state, detail = installed if installed is not None else installed_listener()
+        cstate, hits = claim if claim is not None else port_claim(profile.port)
+        path, what = hits[0] if hits else ("", "")
         if state == "absent":
-            from utils.broker_profiles import sibling_listeners
-            other = sibling_listeners(profile.port)
-            if other:   # r2 M-3: deploy_noc's 01-meshanchor.conf owns the port
-                path, line = other[0]
+            if cstate == "clash":   # e.g. deploy_noc.sh's 01-meshanchor.conf owns the port
                 return (f"Installed: no MeshAnchor broker config — but {path} "
-                        f"already uses port {profile.port} ({line}); Install "
-                        "is refused until it is removed")
+                        f"already uses port {profile.port} ({what}); Install "
+                        "on this port is refused")
+            if cstate == "unknown":
+                return (f"Installed: no MeshAnchor broker config — UNKNOWN "
+                        f"whether port {profile.port} is free ({path} could "
+                        f"not be checked: {what})")
             return "Installed: no MeshAnchor broker config yet"
         if state in ("unreadable", "unknown"):
-            return f"Installed: UNKNOWN ({detail})"
-        line = ("Installed: LAN (every interface)" if state == "lan"
-                else "Installed: loopback only")
-        if (state == "lan") != bool(profile.lan_listener):
-            line += (" — differs from the profile; Install Mosquitto Config "
-                     "to apply the profile")
+            line = f"Installed: UNKNOWN ({detail})"
+        else:
+            line = ("Installed: LAN (every interface)" if state == "lan"
+                    else "Installed: loopback only")
+            if (state == "lan") != bool(profile.lan_listener):
+                line += " — differs from the profile"
+                if cstate == "clear":       # Install refuses otherwise (r3 N-2)
+                    line += "; Install Mosquitto Config to apply the profile"
+        if cstate == "clash":   # r2 I-3: bind addresses are not compared
+            line += (f" — but {path} ALSO claims port {profile.port} ({what}): "
+                     "mosquitto may not start (bind addresses not compared)")
+        elif cstate == "unknown":
+            line += (f" — {path} could not be checked ({what}): whether it "
+                     f"also claims port {profile.port} is UNKNOWN")
         return line
 
     def _reach_lines(self, profile) -> list:
         """THE reach rule for every screen that tells the operator whether
-        OTHER nodes can reach this box's broker. Read once from the installed
-        file; intent never stands in for it."""
-        from utils.broker_profiles import installed_listener
+        OTHER nodes can reach this box's broker (r2 #1: the Radio MQTT Setup
+        screen said LOOPBACK ONLY from intent under 'Installed: LAN'). Read
+        ONCE — the installed file and the port claim — and handed to the
+        Installed line, so the two never disagree; intent never stands in."""
+        from utils.broker_profiles import installed_listener, port_claim
         installed = installed_listener()
+        claim = port_claim(profile.port)
         state, detail = installed
-        lines = [self._installed_line(profile, installed)]
-        if state == "loopback":
+        cstate = claim[0]
+        lines = [self._installed_line(profile, installed, claim)]
+        if cstate == "clash" and state != "absent":
+            lines += ["!! Another mosquitto config ALSO claims this port (above) — if",
+                      "   both bind the same address the broker cannot start and nothing",
+                      "   serves these commands. See Broker > Mosquitto Service (Running?)."]
+        if state == "loopback":   # the FACT always (r4 I-2); the advice only when clear
             lines += ["!! The installed config listens on LOOPBACK ONLY — radios on other",
-                      "   nodes cannot reach it. Turn on 'LAN listener' in this",
-                      "   profile's menu, then Install Mosquitto Config again."]
+                      "   nodes cannot reach it."]
+            if cstate == "clear":               # r3 N-2: Install refuses otherwise
+                lines += ["   Turn on 'LAN listener' in this profile's menu, then",
+                          "   Install Mosquitto Config again."]
         elif state == "absent":
-            from utils.broker_profiles import sibling_listeners
-            if sibling_listeners(profile.port):   # r3 L-7: the installed line named it
-                lines += ["!! Port is served by another conf.d file (above), not by this",
-                          "   profile's config — whether other nodes reach it, and with",
+            if cstate == "clash":   # the installed line named it
+                lines += ["!! Port is claimed by another mosquitto config (above), not by",
+                          "   this profile's — whether other nodes reach it, and with",
                           "   which login, is that file's: check it before using these."]
+            elif cstate == "unknown":
+                lines += ["!! No MeshAnchor broker config is installed, and whether another",
+                          "   config serves this port is UNKNOWN (unchecked item above)."]
             else:
                 lines += ["!! No MeshAnchor broker config is installed yet — nothing",
                           "   here serves these commands. Install Mosquitto Config first."]
@@ -812,10 +837,12 @@ class BrokerHandler(BaseHandler):
             except (subprocess.TimeoutExpired, FileNotFoundError):
                 pass
 
-            from utils import broker_profiles as _bp   # ONE path (hfm #5)
-            mf_conf = _bp.MESHANCHOR_CONF_PATH
+            from utils import mosquitto_conf_scan as _scan   # ONE path (hfm #5)
+            state, detail = _scan.installed_listener(_scan.MESHANCHOR_CONF_PATH)
+            shown = {"absent": "Not installed",     # unreadable: e.g. a dangling link
+                     "unreadable": f"UNKNOWN ({detail})"}.get(state, "Installed")
             lines.append("")
-            lines.append(f"MeshAnchor config: {'Installed' if mf_conf.exists() else 'Not installed'}")
+            lines.append(f"MeshAnchor config: {shown}")
 
         self.ctx.dialog.msgbox("Mosquitto Status", "\n".join(lines), width=60)
 

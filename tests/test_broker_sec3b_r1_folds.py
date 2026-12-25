@@ -38,7 +38,7 @@ from utils.broker_profiles import (  # noqa: E402
 def _no_box_conf_d():
     """sibling_listeners reads the box's /etc/mosquitto/conf.d — pinned
     empty unless a test sets it (ambient state, never a verdict input)."""
-    with patch("utils.broker_profiles.sibling_listeners", return_value=[]):
+    with patch("utils.mosquitto_conf_scan.sibling_listeners", return_value=[]):
         yield
 
 
@@ -204,7 +204,7 @@ def _install(tmp_path, passwd_rc, stderr=""):
                   return_value=MagicMock(pw_uid=111, pw_gid=116)), \
             patch("utils.broker_profiles.os.chown"), \
             patch("utils.broker_profiles.os.chmod"), \
-            patch("utils.broker_profiles.MESHANCHOR_CONF_PATH", conf), \
+            patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", conf), \
             patch("utils.broker_profiles.atomic_write_text"), \
             patch("utils.broker_profiles.subprocess.run",
                   return_value=MagicMock(returncode=passwd_rc, stderr=stderr, stdout="")):

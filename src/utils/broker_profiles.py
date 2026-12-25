@@ -18,7 +18,6 @@ Topic structure follows Meshtastic conventions:
 See: https://meshtastic.org/docs/software/integrations/mqtt/
 """
 
-import ipaddress
 import json
 import logging
 import os
@@ -41,6 +40,13 @@ from utils.mqtt_defaults import (
 
 from utils.paths import get_real_user_home, atomic_write_text, path_present
 from utils.service_check import check_service as _check_service, apply_config_and_restart as _apply_config_and_restart, enable_service as _enable_service
+from utils import mosquitto_conf_scan as _scan
+# the scan's public names, re-exported for callers that import them from here
+# (MESHANCHOR_CONF_PATH and the private helpers are NOT: patch them on _scan)
+from utils.mosquitto_conf_scan import (  # noqa: F401
+    LOOPBACK_NAMES, UNREADABLE, installed_listener, is_loopback_host, port_claim,
+    port_claim_refusal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -418,76 +424,6 @@ topic read $SYS/#
 """
 
 
-#: THE installed config path — install writes it, installed_listener reads it
-MESHANCHOR_CONF_PATH = Path("/etc/mosquitto/conf.d/meshanchor.conf")
-
-
-def installed_listener(path: Path = MESHANCHOR_CONF_PATH) -> Tuple[str, str]:
-    """What the INSTALLED meshanchor.conf listens on, read from the file.
-
-    The profile's ``lan_listener`` is INTENT; this is the installed fact
-    (a pre-SEC-3/B file, or a toggle not yet installed, differ). Returns
-    (state, detail): "loopback" | "lan" | "absent" | "unreadable" |
-    "unknown" (no listener line). Any address-less or non-loopback
-    listener = "lan". It reads this one file only — other conf.d files can
-    add listeners of their own.
-    """
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return "absent", str(path)
-    except OSError as e:
-        return "unreadable", f"{path}: {type(e).__name__}"
-    lines = []
-    for raw in text.splitlines():
-        tok = raw.split("#", 1)[0].split()
-        if tok and tok[0] == "listener":
-            lines.append(tok)
-    if not lines:
-        return "unknown", f"no listener line in {path}"
-    detail = "; ".join(" ".join(t) for t in lines)
-    for tok in lines:
-        if len(tok) < 3:
-            return "lan", detail            # no address = every interface
-        addr = tok[2]
-        if addr.startswith("/"):
-            continue                        # unix socket: this box only
-        if not is_loopback_host(addr):
-            return "lan", detail
-    return "loopback", detail
-
-
-def sibling_listeners(port: int, conf_dir: Optional[Path] = None) -> List[Tuple[str, str]]:
-    """OTHER conf.d files that already claim ``port`` — (path, line) pairs.
-
-    mosquitto loads every conf.d/*.conf: a second listener on the same port
-    stops the broker ("Address already in use"). scripts/deploy_noc.sh
-    installs 01-meshanchor.conf with `listener 1883 127.0.0.1`, so on those
-    boxes Install + restart took a working broker down (port review r2 M-3,
-    reproduced). Matches `listener <port> …` and the legacy `port <port>`.
-    An unreadable file is reported as a line too — unknown is not clear.
-    """
-    conf_dir = conf_dir or MESHANCHOR_CONF_PATH.parent
-    hits: List[Tuple[str, str]] = []
-    try:
-        files = sorted(conf_dir.glob("*.conf"))
-    except OSError as e:
-        return [(str(conf_dir), f"unreadable ({type(e).__name__})")]   # unknown ≠ clear
-    for f in files:
-        if f.name == MESHANCHOR_CONF_PATH.name:
-            continue
-        try:
-            text = f.read_text(encoding="utf-8", errors="replace")
-        except OSError as e:
-            hits.append((str(f), f"unreadable ({type(e).__name__})"))
-            continue
-        for raw in text.splitlines():
-            tok = raw.split("#", 1)[0].split()
-            if len(tok) >= 2 and tok[0] in ("listener", "port") and tok[1] == str(port):
-                hits.append((str(f), " ".join(tok)))
-    return hits
-
-
 class BrokerConfigRefused(ValueError):
     """A broker config MeshAnchor will not write (grill S1)."""
 
@@ -822,24 +758,16 @@ def install_mosquitto_config(profile: BrokerProfile) -> Tuple[bool, str]:
     if refusal:                       # before any file is touched
         return False, refusal
 
-    conf_dir = MESHANCHOR_CONF_PATH.parent
+    conf_dir = _scan.MESHANCHOR_CONF_PATH.parent
     if not conf_dir.parent.exists():
         return False, (
             "Mosquitto not installed.\n"
             "Install with: sudo apt install mosquitto mosquitto-clients"
         )
 
-    clash = sibling_listeners(profile.port, conf_dir)
-    if clash:
-        named = "\n".join(f"  {path}: {line}" for path, line in clash)
-        return False, (
-            f"Refused: another mosquitto config already uses port "
-            f"{profile.port}:\n{named}\n\nTwo listeners on one port stop "
-            f"mosquitto with 'Address already in use'. Nothing installed.\n"
-            f"If that file is scripts/deploy_noc.sh's 01-meshanchor.conf (a "
-            f"loopback, anonymous broker), delete it, then install again — "
-            f"deploy_noc.sh will not put it back while meshanchor.conf "
-            f"exists. Otherwise remove that listener first.")
+    clash = port_claim_refusal(profile.port, port_claim(profile.port))
+    if clash:                         # before any file is touched
+        return False, clash
 
     # mosquitto 2.0 drops root to its run user as soon as mosquitto.conf is
     # read, THEN opens password_file/acl_file; an unreadable one is fatal
@@ -912,7 +840,7 @@ def install_mosquitto_config(profile: BrokerProfile) -> Tuple[bool, str]:
             _hand_to_broker(acl_path)
             messages.append(f"ACL file written to {acl_path}")
 
-        conf_path = MESHANCHOR_CONF_PATH
+        conf_path = _scan.MESHANCHOR_CONF_PATH
         conf_content = generate_mosquitto_conf(profile)
         # Atomic: a torn mosquitto.conf can stop the broker from starting.
         atomic_write_text(conf_path, conf_content)
@@ -1000,25 +928,6 @@ def enable_mosquitto_at_boot() -> Tuple[bool, str]:
         return False, "Root privileges required. Run with sudo."
 
     return _enable_service('mosquitto', start=True)
-
-
-LOOPBACK_NAMES = ("localhost", "localhost.", "ip6-localhost", "ip6-loopback")
-
-
-def is_loopback_host(host: str) -> bool:
-    """THE loopback rule for broker hosts and listener addresses (profile
-    reconnect, S2 ask, installed_listener): a loopback NAME, or an address
-    that IS loopback (127.0.0.0/8, ::1 in any spelling) — never a prefix
-    match ("127.example.com" is a hostname)."""
-    h = (host or "").strip().lower()
-    if h in LOOPBACK_NAMES:
-        return True
-    if h.startswith("[") and h.endswith("]"):
-        h = h[1:-1]
-    try:
-        return ipaddress.ip_address(h).is_loopback
-    except ValueError:
-        return False
 
 
 def host_needs_lan_ip(profile: BrokerProfile) -> bool:

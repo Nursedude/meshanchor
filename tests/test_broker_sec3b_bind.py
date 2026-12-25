@@ -41,7 +41,7 @@ def _no_box_conf_d():
     """The TUI's installed line reads /etc/mosquitto/conf.d siblings
     (sibling_listeners) — pinned empty so no verdict here depends on what
     this box carries (deploy_noc boxes hold 01-meshanchor.conf on 1883)."""
-    with patch("utils.broker_profiles.sibling_listeners", return_value=[]):
+    with patch("utils.mosquitto_conf_scan.sibling_listeners", return_value=[]):
         yield
 
 
@@ -541,7 +541,7 @@ def _real_install(tmp_path, passwd_rc, chowns=None, broker_user=_BROKER_PW,
     with patch("utils.broker_profiles.os.geteuid", return_value=0), \
             patch("utils.broker_profiles.pwd.getpwnam", **lookup) as getpw, \
             patch("utils.broker_profiles.os.chown", side_effect=_chown), \
-            patch("utils.broker_profiles.MESHANCHOR_CONF_PATH", conf), \
+            patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", conf), \
             patch("utils.broker_profiles.atomic_write_text",
                   side_effect=lambda path, text: writes.append(str(path))), \
             patch("utils.broker_profiles.os.chmod",
@@ -772,7 +772,7 @@ def _passwd_argv(tmp_path):
     with patch("utils.broker_profiles.os.geteuid", return_value=0), \
             patch("utils.broker_profiles.pwd.getpwnam", return_value=MagicMock(pw_uid=111, pw_gid=116)), \
             patch("utils.broker_profiles.os.chown"), \
-            patch("utils.broker_profiles.MESHANCHOR_CONF_PATH", conf), \
+            patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", conf), \
             patch("utils.broker_profiles.atomic_write_text"), \
             patch("utils.broker_profiles.os.chmod"), \
             patch("utils.broker_profiles.subprocess.run",
@@ -797,7 +797,7 @@ def test_installer_partial_failure_says_the_password_file_already_changed(tmp_pa
     with patch("utils.broker_profiles.os.geteuid", return_value=0), \
             patch("utils.broker_profiles.pwd.getpwnam", return_value=MagicMock(pw_uid=111, pw_gid=116)), \
             patch("utils.broker_profiles.os.chown"), \
-            patch("utils.broker_profiles.MESHANCHOR_CONF_PATH", conf), \
+            patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", conf), \
             patch("utils.broker_profiles.atomic_write_text",
                   side_effect=OSError(28, "No space left on device")), \
             patch("utils.broker_profiles.os.chmod"), \
@@ -813,7 +813,7 @@ def test_status_screen_reads_the_one_conf_path_constant(tmp_path):
     MESHANCHOR_CONF_PATH."""
     conf = tmp_path / "meshanchor.conf"
     conf.write_text("listener 1883 localhost\n")
-    with patch("utils.broker_profiles.MESHANCHOR_CONF_PATH", conf), \
+    with patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", conf), \
             patch("handlers.broker.check_mosquitto_installed", return_value=(True, "ok")), \
             patch("handlers.broker.check_mosquitto_running", return_value=(True, "ok")), \
             patch("handlers.broker.subprocess.run",
@@ -822,6 +822,25 @@ def test_status_screen_reads_the_one_conf_path_constant(tmp_path):
         h._show_mosquitto_status()
     text = _calls(ctx, "msgbox", "Mosquitto Status")[0][1][1]
     assert "MeshAnchor config: Installed" in text
+
+
+@pytest.mark.parametrize("make,want", [
+    (lambda c: None, "MeshAnchor config: Not installed"),
+    (lambda c: c.symlink_to(c.parent / "gone"), "MeshAnchor config: UNKNOWN ("),
+])
+def test_status_screen_never_calls_an_unreadable_conf_not_installed(tmp_path, make, want):
+    """Fable r1 #7 (hfm #1): exists() is False for a dangling link."""
+    conf = tmp_path / "meshanchor.conf"
+    make(conf)
+    with patch("utils.mosquitto_conf_scan.MESHANCHOR_CONF_PATH", conf), \
+            patch("handlers.broker.check_mosquitto_installed", return_value=(True, "ok")), \
+            patch("handlers.broker.check_mosquitto_running", return_value=(True, "ok")), \
+            patch("handlers.broker.subprocess.run",
+                  return_value=MagicMock(returncode=0, stdout="", stderr="")):
+        h, ctx = _broker()
+        h._show_mosquitto_status()
+    assert want in _calls(ctx, "msgbox", "Mosquitto Status")[0][1][1]
+
 
 
 def test_shipped_example_conf_has_no_bind_address_and_requires_auth():

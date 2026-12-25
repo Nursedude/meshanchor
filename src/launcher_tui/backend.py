@@ -7,14 +7,32 @@ Works over SSH, without X display, on any terminal.
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 import termios
+import unicodedata
 from pathlib import Path
 from typing import Tuple, Optional, List
 
 logger = logging.getLogger(__name__)
+
+# whiptail/dialog never interpret ANSI escapes — they render as literal
+# bytes. Central sanitizer so no caller can leak them (2026-08-14 review F9).
+_ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+
+
+def _is_raw_control(c: str) -> bool:
+    """A character a terminal must not get raw: C0/C1 controls (Cc) other
+    than newline and tab, lone surrogates (Cs — they raised UnicodeEncodeError
+    or became raw 0x80-0xFF bytes), line/paragraph separators (Zl/Zp), and
+    every format control (Cf: bidi overrides/isolates/marks, zero-width
+    space, BOM, tags — Fable r2 N-f, r3 F3) except the zero-width joiner,
+    which emoji node names need."""
+    if c in "\n\t\u200d":
+        return False
+    return unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp")
 
 
 #: The CTYPE a dialog child gets when its inherited one cannot draw UTF-8.
@@ -204,8 +222,32 @@ class DialogBackend:
                 except Exception as e:
                     logger.debug("Status bar update failed: %s", e)
 
+            # Strip ANSI escapes — whiptail/dialog render them as literal
+            # bytes on screen. Central enforcement so no handler can leak
+            # them through ANY primitive (review F9); the warning is the
+            # witness that a caller needs fixing.
+            str_args = [str(a) for a in full_args]
+            if any('\x1b' in a for a in str_args):
+                logger.warning(
+                    "ANSI escapes stripped from dialog args — fix the caller "
+                    "(whiptail shows escapes as literal bytes)")
+                str_args = [_ANSI_RE.sub('', a) for a in str_args]
+            # A NUL cannot ride an argv (subprocess: ValueError) and no screen
+            # can show one: escape it so the dialog still opens and the text
+            # still names the item (Fable r5 I-1, a torn mosquitto.conf).
+            if any('\x00' in a for a in str_args):
+                logger.warning("NUL escaped in dialog args — fix the caller")
+                str_args = [a.replace('\x00', '\\x00') for a in str_args]
+            # Any control character left — an ESC the strip could not match (a
+            # NUL split the sequence), C1 CSI \x9b, CR, BS, BEL — is shown
+            # escaped, never sent raw (Fable r6 N5 + r1 review). \n/\t stay.
+            # (The NUL stage above is kept for its warning — the witness.)
+            if any(_is_raw_control(c) for a in str_args for c in a):
+                str_args = [''.join(repr(c)[1:-1] if _is_raw_control(c) else c
+                                    for c in a) for a in str_args]
+
             # Build command as list args (safe, no shell needed)
-            cmd_parts = [self.backend] + [str(a) for a in full_args]
+            cmd_parts = [self.backend] + str_args
 
             # Flush stale input from terminal before launching dialog.
             # Without this, leftover keystrokes (Enter, ESC sequences) from
