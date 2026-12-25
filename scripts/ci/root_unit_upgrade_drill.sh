@@ -62,6 +62,7 @@ old_units() {
     sleep 8
     runs_as "$MAP" root; runs_as "$DAEMON" root; answers
     sudo touch "${DATA[0]}/left_by_root" "${DATA[1]}/left_by_root"
+    sudo chown root "${DATA[0]}/left_by_root" "${DATA[1]}/left_by_root"    # an earlier step handed them over
     [[ "$(sudo stat -c %U "${DATA[1]}/left_by_root")" == root ]] || die "no root-owned file to hand over"
 }
 
