@@ -108,7 +108,7 @@ class NomadNetInstallUtilsMixin:
                 Path('/root/.local/bin'),
                 Path('/usr/local/bin'),
             ]:
-                if bindir.is_dir() and str(bindir) not in os.environ.get('PATH', ''):
+                if os.path.isdir(bindir) and str(bindir) not in os.environ.get('PATH', ''):
                     os.environ['PATH'] = f"{bindir}:{os.environ.get('PATH', '')}"
 
             # Install nomadnet via pipx (live output)

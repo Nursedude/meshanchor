@@ -103,7 +103,7 @@ def test_ensure_pip_fails_loud_with_actionable_detail():
     rec = Recorder([
         (lambda s: "-m pip --version" in s, CP(1, "", "No module named pip")),
         (lambda s: "ensurepip" in s, CP(1)),
-        (lambda s: "apt-get" in s, CP(1)),
+        (lambda s: "apt-get" in s, CP(1, "", "E: Could not get lock")),
     ])
     with patch("utils.pip_install.subprocess.run", rec), \
          patch("utils.pip_install.os.geteuid", return_value=0), \
@@ -111,6 +111,7 @@ def test_ensure_pip_fails_loud_with_actionable_detail():
         r = ensure_pip("python3")
     assert not r.ok
     assert "python3-pip" in r.detail and "apt" in r.detail.lower()
+    assert "Could not get lock" in r.detail
 
 
 def test_ensure_pip_allow_apt_false_skips_apt():

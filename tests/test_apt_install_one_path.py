@@ -13,7 +13,6 @@ NEW copy fails here instead of drifting again.
 
 import ast
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +72,10 @@ def test_unable_to_locate_retry_keeps_every_package(monkeypatch):
 
 # --- call sites delegate (behaviour) ---------------------------------------
 
+#: apt says why at the END of a long transcript; a head-cut would hide it
+LONG = "Unpacking...\n" * 2000
+
+
 def _no_raw_apt(argv, **k):
     if "apt-get" in list(argv):
         raise AssertionError(f"raw apt-get ran beside the shared installer: {argv}")
@@ -99,7 +102,7 @@ def test_mosquitto_install_failure_is_false_and_says_why(capsys):
     h = ServiceMenuHandler()
     h.set_context(make_handler_context())
     h.ctx.wait_for_enter = MagicMock()
-    fake = MagicMock(return_value=(False, "E: dpkg was interrupted"))
+    fake = MagicMock(return_value=(False, LONG + "E: dpkg was interrupted"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch("subprocess.run", _no_raw_apt), \
          patch("handlers.service_menu.clear_screen"):
@@ -113,7 +116,7 @@ def test_pipx_bootstrap_goes_through_the_shared_installer():
     h = RadioMenuHandler()
     h.set_context(make_handler_context())
     h.ctx.wait_for_enter = MagicMock()
-    fake = MagicMock(return_value=(False, "E: Could not get lock"))
+    fake = MagicMock(return_value=(False, LONG + "E: Could not get lock"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch("handlers.radio_menu.shutil.which", return_value=None), \
          patch("subprocess.run", _no_raw_apt), \
@@ -143,7 +146,7 @@ def test_orchestrator_routes_an_apt_install_command_through_the_shared_installer
         name="mosquitto", systemd_name="mosquitto", required=True,
         install_command=["apt-get", "install", "-y", "mosquitto"])}
     o.is_installed = lambda name: False
-    fake = MagicMock(return_value=(False, "E: nope"))
+    fake = MagicMock(return_value=(False, LONG + "E: nope"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch("subprocess.run", _no_raw_apt):
         assert o.install_missing() is False
@@ -157,7 +160,7 @@ def test_broker_menu_install_goes_through_the_shared_installer():
     h.set_context(make_handler_context())
     h.ctx.dialog = MagicMock()
     h.ctx.dialog.yesno.return_value = True
-    fake = MagicMock(return_value=(False, "E: Sub-process /usr/bin/dpkg returned an error code (1)"))
+    fake = MagicMock(return_value=(False, LONG + "E: Sub-process /usr/bin/dpkg returned an error code (1)"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch("handlers.broker.os.geteuid", return_value=0), \
          patch("subprocess.run", _no_raw_apt):
@@ -208,7 +211,7 @@ def test_native_meshtasticd_install_goes_through_the_shared_installer(update_rc)
     from handlers.service_menu import ServiceMenuHandler
     h = _make(ServiceMenuHandler)
     h.ctx.dialog = MagicMock()
-    fake = MagicMock(return_value=(False, "E: Unable to locate package meshtasticd"))
+    fake = MagicMock(return_value=(False, LONG + "E: Unable to locate package meshtasticd"))
     calls, run = _repo_add_apt(update_rc)
     with patch("utils.apt_packages.apt_install", fake), patch("subprocess.run", run):
         h._install_native_meshtasticd()
@@ -227,7 +230,7 @@ def test_pipx_failure_shows_apt_output_and_stops(capsys):
     def run(argv, **k):
         ran.append(list(argv))
         return _no_raw_apt(argv, **k)
-    fake = MagicMock(return_value=(False, "E: Could not get lock /var/lib/dpkg/lock-frontend"))
+    fake = MagicMock(return_value=(False, LONG + "E: Could not get lock /var/lib/dpkg/lock-frontend"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch("handlers.radio_menu.shutil.which", return_value=None), \
          patch("subprocess.run", run), \
@@ -261,7 +264,7 @@ def test_tmux_goes_through_the_shared_installer_and_a_failure_stops(module, cls,
     mod = importlib.import_module(f"handlers.{module}")
     h = _make(getattr(mod, cls))
     h.ctx.dialog = MagicMock()
-    fake = MagicMock(return_value=(False, "E: Could not get lock"))
+    fake = MagicMock(return_value=(False, LONG + "E: Could not get lock"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch.object(mod, "apt_install", fake, create=True), \
          patch("shutil.which", return_value=None), \
@@ -270,6 +273,7 @@ def test_tmux_goes_through_the_shared_installer_and_a_failure_stops(module, cls,
         getattr(h, method)()
     fake.assert_called_once_with("tmux")
     install.assert_not_called()
+    assert h.ctx.dialog.infobox.called           # the wait is announced
     assert "Could not get lock" in h.ctx.dialog.msgbox.call_args.args[1]
 
 
@@ -279,7 +283,7 @@ def test_nomadnet_installs_pipx_through_the_shared_installer_and_a_failure_stops
     h = _make(NomadNetHandler)
     h.ctx.dialog = MagicMock()
     ran = []
-    fake = MagicMock(return_value=(False, "E: Could not get lock"))
+    fake = MagicMock(return_value=(False, LONG + "E: Could not get lock"))
     with patch("utils.apt_packages.apt_install", fake), \
          patch.object(h, "_is_nomadnet_installed", return_value=False), \
          patch.object(mod, "clear_screen"), patch("shutil.which", return_value=None), \
@@ -287,6 +291,31 @@ def test_nomadnet_installs_pipx_through_the_shared_installer_and_a_failure_stops
         h._install_nomadnet()
     fake.assert_called_once_with("pipx")
     assert ran == [] and "Could not get lock" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("module, cls, method", [
+    ("radio_menu", "RadioMenuHandler", "_install_meshtastic_cli"),
+    ("nomadnet", "NomadNetHandler", "_install_nomadnet"),
+])
+def test_an_operator_who_cannot_read_root_gets_past_the_path_step(module, cls, method, capsys):
+    """Path('/root/.local/bin').is_dir() RAISES for a non-root operator."""
+    import importlib
+    h = _make(getattr(importlib.import_module(f"handlers.{module}"), cls))
+    h.ctx.dialog = MagicMock()
+    ran, real = [], os.stat
+
+    def stat(p, *a, **k):
+        if str(p).startswith("/root"):
+            raise PermissionError(13, "Permission denied", str(p))
+        return real(p, *a, **k)
+    with patch("os.stat", stat), \
+         patch("shutil.which", return_value="/usr/bin/pipx"), \
+         patch.object(h, "_is_nomadnet_installed", return_value=False, create=True), \
+         patch.dict(os.environ, {"SUDO_USER": ""}), \
+         patch("subprocess.run", lambda argv, **k: ran.append(list(argv)) or SimpleNamespace(
+             returncode=1, stdout="", stderr="")):
+        getattr(h, method)()
+    assert any(c[:2] == ["pipx", "install"] for c in ran), ran
 
 
 # --- structural guard: no NEW copy -----------------------------------------

@@ -526,11 +526,12 @@ class NomadNetTmuxServiceOpsMixin:
                 "Run: sudo apt-get install -y tmux\n\nProceed?",
             ):
                 from utils.apt_packages import apt_install
+                self.ctx.dialog.infobox("Installing", "Installing tmux (this can take a few minutes)...")
                 ok, out = apt_install("tmux")
                 if not ok:
                     self.ctx.dialog.msgbox(
                         "tmux install failed",
-                        out or "(no output)",
+                        out[-1500:] or "(no output)",
                     )
                     return
             else:
