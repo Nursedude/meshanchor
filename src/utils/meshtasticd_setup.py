@@ -14,13 +14,14 @@ import logging
 import subprocess
 import time
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 from utils.service_check import _sudo_cmd, _sudo_write
 
 logger = logging.getLogger(__name__)
 
-#: Longer than the package unit's RestartSec=3 plus a failed radio search.
+#: Longer than the package unit's RestartSec=3. How long a daemon without a
+#: radio takes to give up is NOT measured: the dialog names the seconds.
 SETTLE_S = 6.0
 
 MAIN_CONFIG = Path('/etc/meshtasticd/config.yaml')
@@ -47,27 +48,44 @@ def package_unit_present() -> bool:
     return any(p.is_file() for p in PACKAGE_UNITS)
 
 
-def _run(argv) -> Tuple[bool, str]:
+def _run(argv, privileged: bool = True) -> Tuple[bool, str]:
     try:
-        r = subprocess.run(_sudo_cmd(argv), capture_output=True, text=True, timeout=30)
+        r = subprocess.run(_sudo_cmd(argv) if privileged else argv, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"{' '.join(argv)}: {e}"
     return r.returncode == 0, (r.stderr or r.stdout or '').strip()
 
 
+def _settings(unit_text: str):
+    """(key, value) pairs as systemd reads them: spaces around = are ignored."""
+    for ln in unit_text.splitlines():
+        ln = ln.strip()
+        if '=' in ln and not ln.startswith(('#', ';')):
+            key, value = ln.split('=', 1)
+            yield key.strip(), value.strip()
+
+
 def is_placeholder(unit_text: str) -> bool:
     """True when the unit's only command is the installer's /bin/echo."""
-    starts = [ln.split('=', 1)[1].strip() for ln in unit_text.splitlines()
-              if ln.strip().startswith('ExecStart=')]
-    return bool(starts) and all(s.startswith('/bin/echo') for s in starts)
+    starts = [v for k, v in _settings(unit_text) if k == 'ExecStart']
+    return bool(starts) and all(v.startswith('/bin/echo') for v in starts)
 
 
-def _dropin_picks_command() -> bool:
-    """An operator's drop-in that names the command or the user is a choice."""
+#: Drop-in settings that say when or how hard to run, never what runs or as
+#: whom. Anything else is somebody's choice of service. An allowlist: a key
+#: nobody thought of must protect the unit, not expose it.
+_HARMLESS_KEYS = frozenset({
+    'After', 'Wants', 'ExecStartPre', 'TimeoutStartSec', 'TimeoutStopSec',
+    'Restart', 'RestartSec', 'StartLimitBurst', 'StartLimitIntervalSec',
+    'MemoryMax', 'LogFilterPatterns', 'Description', 'Documentation',
+})
+
+
+def _dropin_is_a_choice() -> bool:
     folder = LOCAL_UNIT.with_name(LOCAL_UNIT.name + '.d')
-    return any(ln.strip().startswith(('ExecStart=', 'User='))
+    return any(key not in _HARMLESS_KEYS
                for conf in sorted(folder.glob('*.conf'))
-               for ln in conf.read_text().splitlines())
+               for key, _ in _settings(conf.read_text()))
 
 
 def settle_unit() -> Tuple[bool, str]:
@@ -76,12 +94,17 @@ def settle_unit() -> Tuple[bool, str]:
         return False, "the meshtasticd service is masked (switched off on purpose)"
     if not (LOCAL_UNIT.exists() or LOCAL_UNIT.is_symlink()):
         if package_unit_present():
+            # Also finishes a repair whose reload failed: systemd would still
+            # run the placeholder it holds in memory.
+            ok, out = _run(['systemctl', 'daemon-reload'])
+            if not ok:
+                return False, f"systemctl daemon-reload failed: {out or 'no reason given'}"
             return True, "using the package's own service"
         return False, "the meshtasticd package installed no service file"
     try:
-        chosen = not is_placeholder(LOCAL_UNIT.read_text()) or _dropin_picks_command()
+        chosen = not is_placeholder(LOCAL_UNIT.read_text()) or _dropin_is_a_choice()
     except (OSError, UnicodeDecodeError) as e:
-        return False, f"{LOCAL_UNIT} could not be read: {e}"
+        return False, f"the existing service files could not be read: {e}"
     if chosen:
         return True, f"kept the existing service file {LOCAL_UNIT}"
     if not package_unit_present():
@@ -92,7 +115,7 @@ def settle_unit() -> Tuple[bool, str]:
     # reenable, not enable: enable leaves the boot link pointing at the file
     # removed here. Only when it was enabled: this repair must not change
     # whether the service starts at boot.
-    was_enabled = _run(['systemctl', 'is-enabled', 'meshtasticd'])[0]
+    was_enabled = _run(['systemctl', 'is-enabled', 'meshtasticd'], privileged=False)[0]
     steps = [['systemctl', 'stop', 'meshtasticd'],
              ['rm', '-f', str(LOCAL_UNIT)],
              ['systemctl', 'daemon-reload']]
@@ -110,25 +133,32 @@ def remove_usb_config() -> Tuple[bool, str]:
     """Remove config.d/usb-serial.yaml. The package gives /etc/meshtasticd to
     its own user, so a plain unlink fails for a normal operator."""
     path = MAIN_CONFIG.parent / 'config.d' / 'usb-serial.yaml'
-    if not (path.exists() or path.is_symlink()):
-        return True, ""
+    try:
+        if not (path.exists() or path.is_symlink()):
+            return True, ""
+    except OSError:
+        pass  # a closed directory: rm -f below decides, with privilege
     ok, out = _run(['rm', '-f', str(path)])
     return ok, "removed usb-serial.yaml" if ok else f"{path} was not removed: {out}"
 
 
-def _main_pid() -> str:
-    ok, out = _run(['systemctl', 'show', '-p', 'MainPID', '--value', 'meshtasticd'])
-    return out if ok and out.isdigit() and out != '0' else ''
+def _main_pid() -> Optional[int]:
+    """The daemon's PID, 0 when nothing runs, None when it cannot be read."""
+    ok, out = _run(['systemctl', 'show', '-p', 'MainPID', '--value', 'meshtasticd'],
+                   privileged=False)
+    return int(out) if ok and out.isdigit() else None
 
 
-def stays_running(wait_s: float = SETTLE_S) -> bool:
-    """True when one and the same process is there before and after a wait.
+def stays_running(wait_s: float = SETTLE_S) -> Optional[bool]:
+    """True when the same process is there before and after a wait; None when
+    that could not be observed.
 
     A started unit proves nothing: a daemon that finds no radio exits, and
     systemd keeps starting it again.
     """
     before = _main_pid()
     if not before:
-        return False
+        return None if before is None else False
     time.sleep(wait_s)
-    return _main_pid() == before
+    after = _main_pid()
+    return None if after is None else after == before

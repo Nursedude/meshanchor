@@ -807,7 +807,8 @@ class ServiceMenuHandler(BaseHandler):
             # The package ships config.yaml, available.d/ and its own unit
             # (it runs as the meshtasticd user): fill gaps, replace nothing.
             from utils.meshtasticd_setup import (
-                ensure_main_config, remove_usb_config, settle_unit, stays_running)
+                SETTLE_S, ensure_main_config, remove_usb_config, settle_unit,
+                stays_running)
             problems = []
             ok, msg = ensure_main_config()
             if not ok:
@@ -829,7 +830,11 @@ class ServiceMenuHandler(BaseHandler):
             if not problems:
                 self.ctx.dialog.infobox("Installing", "Checking that meshtasticd stays up...")
                 running = stays_running()
-                if not running:
+                if running is None:
+                    problems.append(
+                        "meshtasticd was started, but whether it stays running "
+                        "could not be checked.")
+                elif not running:
                     problems.append(
                         "meshtasticd was started but does not stay running. "
                         "That is expected until your radio is selected.")
@@ -844,7 +849,8 @@ class ServiceMenuHandler(BaseHandler):
             self.ctx.report_action(
                 running,
                 "Success",
-                f"Native meshtasticd installed and running ({unit_msg}).\n\n"
+                f"Native meshtasticd installed ({unit_msg}).\n"
+                f"It was still running {SETTLE_S:.0f} seconds after the start.\n\n"
                 "If you use a radio HAT and have not selected it yet:\n" + next_step,
                 "Installed — Setup NOT Finished",
                 "The meshtasticd package is installed, but its setup did not "

@@ -56,7 +56,8 @@ def box(tmp_path, monkeypatch):
             Path(argv[-1]).unlink()
         if "is-enabled" in argv:
             return SimpleNamespace(returncode=0 if b.enabled else 1, stdout="", stderr="")
-        if "MainPID" in argv:
+        if argv[:3] == ["systemctl", "show", "-p"]:
+            assert argv[3:] == ["MainPID", "--value", "meshtasticd"], argv
             pid = b.pids.pop(0) if len(b.pids) > 1 else b.pids[0]
             return SimpleNamespace(returncode=0, stdout=pid + "\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="/usr/bin/meshtasticd", stderr="")
@@ -84,7 +85,11 @@ def test_config_without_the_package_is_a_failure(box):
 
 def test_package_unit_is_used_untouched(box):
     assert setup.settle_unit()[0]
-    assert box.ran == [] and not box.local.exists()
+    assert not box.local.exists()
+    # a reload that failed half-way through an earlier repair is made good
+    assert box.ran == [["systemctl", "daemon-reload"]]
+    box.fail = "daemon-reload"
+    assert not setup.settle_unit()[0]
 
 
 def test_an_existing_unit_is_never_replaced(box):
@@ -111,7 +116,9 @@ def test_the_repair_does_not_switch_on_start_at_boot(box):
     assert not any("enable" in c or "reenable" in c for c in box.ran)
 
 
-@pytest.mark.parametrize("line", ["User=root", "ExecStart=/usr/bin/meshtasticd"])
+@pytest.mark.parametrize("line", [
+    "User=root", "User = root", "ExecStart=/usr/bin/meshtasticd",
+    "ExecStart = /usr/bin/meshtasticd", "Group=root", "Environment=HOME=/root"])
 def test_a_dropin_that_picks_the_command_or_user_is_kept(box, line):
     box.local.write_text(PLACEHOLDER)
     folder = box.local.with_name(box.local.name + ".d")
@@ -159,10 +166,44 @@ def test_what_counts_as_a_placeholder(text, expected):
 
 
 @pytest.mark.parametrize("pids, expected", [
-    (["41"], True), (["0"], False), (["41", "0"], False), (["41", "57"], False)])
-def test_running_means_the_same_process_after_a_wait(box, pids, expected):
-    box.pids = pids
-    assert setup.stays_running(0) is expected
+    (["41"], True), (["0"], False), (["41", "0"], False), (["41", "57"], False),
+    (["", "41"], None), (["41", ""], None)])
+def test_running_means_the_same_process_after_a_wait(box, monkeypatch, pids, expected):
+    box.pids = list(pids)
+    slept = []
+    monkeypatch.setattr(setup.time, "sleep", slept.append)
+    assert setup.stays_running() is expected
+    if pids[0] == "41":
+        assert slept and slept[0] > 3  # longer than the unit's RestartSec
+
+
+def test_a_refused_status_read_is_not_a_verdict(box):
+    box.fail = "show"
+    assert setup.stays_running() is None
+    (title, text), _ = _install(box)
+    assert title != "Success" and "could not be checked" in text
+
+
+def test_reads_need_no_privilege(box, monkeypatch):
+    monkeypatch.setattr(setup, "_sudo_cmd", lambda c: ["sudo"] + c)
+    setup.stays_running()
+    assert box.ran and not any("sudo" in c for c in box.ran)
+
+
+def test_usb_config_in_a_closed_directory_goes_to_sudo(box, monkeypatch):
+    def closed(self, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(Path, "exists", closed)
+    box.fail = "rm"
+    ok, msg = setup.remove_usb_config()
+    assert not ok and "refused" in msg
+
+
+def test_a_dangling_usb_config_link_is_removed(box, tmp_path):
+    (box.conf.parent / "config.d").mkdir()
+    link = box.conf.parent / "config.d" / "usb-serial.yaml"
+    link.symlink_to(tmp_path / "gone")
+    assert setup.remove_usb_config()[0] and not link.is_symlink()
 
 
 def test_privileged_commands_ask_for_privilege(box, monkeypatch):
@@ -207,6 +248,8 @@ def _install(box, enable=(True, "ok")):
         assert not str(self).startswith("/etc"), f"wrote {self}"
         return real_write(self, *a, **k)
     with patch.object(service_menu, "enable_service", en), \
+         patch("utils.service_check._sudo_write",
+               MagicMock(side_effect=AssertionError("the install wrote a file itself"))), \
          patch.object(Path, "write_text", only_tmp):
         h._install_native_meshtasticd()
     return h.ctx.dialog.msgbox.call_args.args[:2], en
