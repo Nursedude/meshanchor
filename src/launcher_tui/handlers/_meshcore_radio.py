@@ -508,15 +508,22 @@ class MeshCoreRadioMixin:
             self.ctx.dialog.msgbox("Bad Input", "Channel name cannot be empty.")
             return
 
-        secret_hex = self.ctx.dialog.inputbox(
+        secret_hex = self.ctx.dialog.passwordbox(
             "Channel Secret (hex, optional)",
             "Leave blank to auto-derive from a #-prefixed name. "
             "Otherwise provide 32 hex chars (16 bytes).",
-            init="",
         )
         if secret_hex is None:
             return
         secret_hex = secret_hex.strip() or None
+        if secret_hex:      # typed blind, so typed twice (as Custom PSK)
+            again = self.ctx.dialog.passwordbox(
+                "Channel Secret (hex, optional)", "Enter the same secret again:")
+            if again is None:
+                return
+            if again.strip() != secret_hex:
+                self.ctx.dialog.msgbox("Channel Secret", "Not written — the two entries differ.")
+                return
 
         confirm_text = (
             f"Push channel slot [{idx}] to the radio?\n\n"

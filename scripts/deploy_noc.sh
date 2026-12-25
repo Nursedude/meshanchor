@@ -185,6 +185,13 @@ elif [[ ! -f "${mosquitto_conf_src}" ]]; then
     log "warning: ${mosquitto_conf_src} missing; skipping mosquitto config drop"
 fi
 
+if [[ ${DRY_RUN} -eq 0 ]]; then
+    # An installed root map/daemon is converted before its new unit lands.
+    _ma_rc=0
+    ma_drop_root_units "${UNIT_DIR}" meshanchor-map.service meshanchor-daemon.service || _ma_rc=$?
+    [[ ${_ma_rc} -ne 2 ]] || { echo "error: map/daemon still run as root (reason above)" >&2; exit 1; }
+fi
+
 log "installing systemd units"
 for u in "${UNITS[@]}"; do
     src="${REPO_ROOT}/scripts/${u}"

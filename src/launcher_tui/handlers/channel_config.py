@@ -467,10 +467,19 @@ class ChannelConfigHandler(BaseHandler):
     def _read_custom_psk(self):
         """Ask for a custom key; (token, description) or (None, None) after
         telling the operator why it was refused."""
-        text = self.ctx.dialog.inputbox(
+        # masked: this IS the channel's encryption key (MeshForge 52847ae5)
+        text = self.ctx.dialog.passwordbox(
             "Custom PSK",
-            "Enter a 16- or 32-byte key (base64 or hex), or simple0..simple9:", "")
+            "Enter a 16- or 32-byte key (base64 or hex), or simple0..simple9:")
         if not text:
+            return None, None
+        # Typed blind, so typed TWICE: a wrong character is otherwise written
+        # silently, and on channel 0 the node drops off the mesh.
+        again = self.ctx.dialog.passwordbox("Custom PSK", "Enter the same key again:")
+        if again is None:
+            return None, None
+        if again.strip() != text.strip():
+            self.ctx.dialog.msgbox("Custom PSK", "Not written — the two entries differ.")
             return None, None
         token, desc = self._normalize_custom_psk(text)
         if not token:

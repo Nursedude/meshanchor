@@ -57,6 +57,15 @@ class FakeDialog:
             return self._inputbox_returns.pop(0)
         return init
 
+    def passwordbox(self, title, text, **kwargs):
+        """Mirror backend.passwordbox: masked, no init. Answers come from the
+        SAME ordered queue as inputbox; recorded as 'passwordbox' so a test can
+        tell a masked prompt from an echoed one."""
+        self.calls.append(('passwordbox', (title, text), kwargs))
+        if self._inputbox_returns:
+            return self._inputbox_returns.pop(0)
+        return ""
+
     def radiolist(self, title, text, choices, **kwargs):
         self.calls.append(('radiolist', (title, text, choices), kwargs))
         if self._radiolist_returns:

@@ -7,18 +7,15 @@ After=meshtasticd.service
 
 [Service]
 Type=simple
-User=root
+# The operator, never root (SEC-3); it shares its folders with the map.
+User=__MESHANCHOR_USER__
+Group=__MESHANCHOR_GROUP__
 WorkingDirectory=/opt/meshanchor
-# ExecStartPre: pre-create the daemon's XDG paths under both /root and
-# __MESHANCHOR_HOME__. The `+` prefix runs the command with full privileges
-# OUTSIDE the service mount namespace — necessary because the namespace
-# is set up read-only and a non-prefixed mkdir would EROFS. The dirs
-# then exist when ReadWritePaths bind-mounts them RW for ExecStart.
-# Both prefixes are kept for cross-host compat: hosts without a
-# SUDO_USER pin (e.g. VolcanoAI) resolve to /root, while hosts with the
-# pin below resolve to __MESHANCHOR_HOME__/. Both are idempotent.
-ExecStartPre=+/bin/mkdir -p /root/.config/meshanchor /root/.local/share/meshanchor /root/.cache/meshanchor
-ExecStartPre=+/bin/mkdir -p __MESHANCHOR_HOME__/.config/meshanchor __MESHANCHOR_HOME__/.local/share/meshanchor __MESHANCHOR_HOME__/.cache/meshanchor
+# ExecStartPre: pre-create the daemon's folders. `+` runs outside the service
+# mount namespace (inside it a mkdir is EROFS), so they exist when
+# ReadWritePaths binds them. `+` is also root, so runuser drops back to the
+# operator: a folder root made in their home would lock this service out of it.
+ExecStartPre=+/usr/sbin/runuser -u __MESHANCHOR_USER__ -- /bin/mkdir -p __MESHANCHOR_HOME__/.config/meshanchor __MESHANCHOR_HOME__/.local/share/meshanchor __MESHANCHOR_HOME__/.cache/meshanchor
 # Use venv if available, fall back to system Python (mirrors meshanchor-map.service)
 ExecStart=/bin/bash -c 'if [ -x /opt/meshanchor/venv/bin/python ]; then exec /opt/meshanchor/venv/bin/python /opt/meshanchor/src/daemon.py start --foreground; else exec python3 /opt/meshanchor/src/daemon.py start --foreground; fi'
 ExecStop=/bin/bash -c 'if [ -x /opt/meshanchor/venv/bin/python ]; then exec /opt/meshanchor/venv/bin/python /opt/meshanchor/src/daemon.py stop; else exec python3 /opt/meshanchor/src/daemon.py stop; fi'
@@ -44,12 +41,9 @@ ProtectSystem=strict
 # ReadWritePaths=/home is a known systemd no-op: the read-only bind-mount of
 # /home from ProtectHome is not overridden by a wide /home entry in
 # ReadWritePaths (specific subpaths work, the parent doesn't). Without
-# ProtectHome, /home in ReadWritePaths actually takes effect. The daemon
-# already runs as root so ProtectHome buys little real isolation here, and
+# ProtectHome, /home in ReadWritePaths actually takes effect.
 # ProtectSystem=strict still keeps everything else read-only.
-# /root XDG subpaths kept (with `-` prefix so they're optional) for hosts
-# where SUDO_USER is unset and get_real_user_home() resolves to /root.
-ReadWritePaths=/var/log /run/meshanchor /home -/root/.config/meshanchor -/root/.local/share/meshanchor -/root/.cache/meshanchor -__MESHANCHOR_HOME__/.config/meshanchor -__MESHANCHOR_HOME__/.local/share/meshanchor -__MESHANCHOR_HOME__/.cache/meshanchor
+ReadWritePaths=/var/log /run/meshanchor /home -__MESHANCHOR_HOME__/.config/meshanchor -__MESHANCHOR_HOME__/.local/share/meshanchor -__MESHANCHOR_HOME__/.cache/meshanchor
 # The daemon is an RNS shared-instance CLIENT, but its embedded LXMF router
 # still assembles inbound resources and manages ratchets under the SHARED
 # configdir's storage tree (/etc/reticulum/storage — host dirs are 0777 for
@@ -62,10 +56,8 @@ ReadWritePaths=-/etc/reticulum/storage
 PrivateTmp=true
 
 # Environment
-# SUDO_USER closes deploy drift #6: User=root + no SUDO_USER caused
-# get_real_user_home() to return /root, hiding the operator's gateway.json
-# at __MESHANCHOR_HOME__/.config/meshanchor/. With the pin, clean systemd restarts
-# resolve the real user's home without requiring an /etc override file.
+# The pin names the operator for get_real_user_home() and for the next render
+# (ma_resolve_unit_user reads it back from the installed unit).
 Environment=SUDO_USER=__MESHANCHOR_USER__
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=/opt/meshanchor/src

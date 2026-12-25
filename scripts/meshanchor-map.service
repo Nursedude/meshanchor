@@ -10,7 +10,10 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-User=root
+# The operator, never root: this service listens on the LAN (SEC-3).
+# An installed root unit is converted by ma_drop_root_units (unit_render.sh).
+User=__MESHANCHOR_USER__
+Group=__MESHANCHOR_GROUP__
 WorkingDirectory=/opt/meshanchor/src
 # Preserve: this dir is SHARED with meshanchor-daemon.service (same RuntimeDirectory=). With the
 # default (no), stopping EITHER unit deletes it — the map's daily restart wiped
@@ -46,9 +49,9 @@ ExecStart=/bin/bash -c '\
         case "$ip" in *.*.*.*) CORS="$CORS,http://$${ip%%.*}.";; esac; \
     done; \
     if [ -x /opt/meshanchor/venv/bin/python ]; then \
-        exec /opt/meshanchor/venv/bin/python -m utils.map_data_service --daemon --port 5002 --websocket-port 5003 --cors-origins "$CORS"; \
+        exec /opt/meshanchor/venv/bin/python -m utils.map_data_service --daemon --host 0.0.0.0 --port 5002 --websocket-port 5003 --cors-origins "$CORS"; \
     else \
-        exec python3 -m utils.map_data_service --daemon --port 5002 --websocket-port 5003 --cors-origins "$CORS"; \
+        exec python3 -m utils.map_data_service --daemon --host 0.0.0.0 --port 5002 --websocket-port 5003 --cors-origins "$CORS"; \
     fi'
 
 # Graceful shutdown

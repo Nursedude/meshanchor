@@ -15,6 +15,7 @@ import subprocess
 from dataclasses import replace as replace_profile
 from typing import Optional
 
+from backend import blank_secret
 from handler_protocol import BaseHandler
 from utils.safe_import import safe_import
 
@@ -468,15 +469,16 @@ class BrokerHandler(BaseHandler):
         from utils.broker_profiles import generate_password
         default_pw = generate_password(12)
 
-        password = self.ctx.dialog.inputbox(
+        # Masked, and the generated one never rides argv (`ps`): blank takes it.
+        typed = blank_secret(self.ctx.dialog.passwordbox(
             "MQTT Password",
             "Password for broker authentication:\n\n"
-            "A random password has been generated.\n"
-            "You can use it or enter your own.",
-            init=default_pw
-        )
-        if not password:
+            "Type your own, or leave blank to use a generated\n"
+            "random one. The last screen shows it, in the\n"
+            "commands that set up your radio."))
+        if typed is None:
             return
+        password = typed or default_pw
 
         profile = create_private_profile(
             name="meshanchor_private",
@@ -608,7 +610,9 @@ class BrokerHandler(BaseHandler):
 
         password = ""
         if username:
-            password = self.ctx.dialog.inputbox("Password", "MQTT password:") or ""
+            # Esc or blank = no password, as before
+            password = blank_secret(
+                self.ctx.dialog.passwordbox("Password", "MQTT password:")) or ""
 
         region = self.ctx.dialog.inputbox(
             "Region", "Meshtastic region code:", init="US") or "US"

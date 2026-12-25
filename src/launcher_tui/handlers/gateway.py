@@ -6,6 +6,7 @@ Converted from gateway_config_mixin.py as part of the mixin-to-registry migratio
 
 import logging
 
+from backend import blank_secret
 from handler_protocol import BaseHandler
 from utils.safe_import import safe_import
 from gateway.circuit_breaker import get_all_registries
@@ -320,11 +321,10 @@ class GatewayHandler(BaseHandler):
                 if user is not None:
                     mqtt.username = user.strip()
                     if mqtt.username:
-                        pw = self.ctx.dialog.inputbox(
+                        pw = blank_secret(self.ctx.dialog.passwordbox(
                             "MQTT Password",
                             "Enter MQTT password:",
-                            init=""
-                        )
+                        ))
                         if pw is not None:
                             mqtt.password = pw
                     else:

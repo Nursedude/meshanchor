@@ -1566,6 +1566,19 @@ ln -sfn /opt/meshanchor/scripts/meshanchor-launcher.sh /usr/local/bin/meshanchor
 ln -sfn /opt/meshanchor/scripts/meshanchor-launcher.sh /usr/local/bin/meshanchor-web
 ln -sfn /opt/meshanchor/scripts/meshanchor-launcher.sh /usr/local/bin/meshanchor-map
 
+# An older install ran the map and the daemon as root (SEC-3): convert before
+# the new units land, or they start over files root owns.
+if [[ -f "$INSTALL_DIR/scripts/lib/unit_render.sh" ]]; then
+    # shellcheck source=lib/unit_render.sh
+    . "$INSTALL_DIR/scripts/lib/unit_render.sh"
+    _ma_rc=0
+    ma_drop_root_units /etc/systemd/system meshanchor-map.service meshanchor-daemon.service || _ma_rc=$?
+    if [[ $_ma_rc -eq 2 ]]; then
+        echo -e "  ${RED}✗ the installed map/daemon still run as root (reason above); fix it and re-run${NC}"
+        exit 1
+    fi
+fi
+
 # Install MeshAnchor Map Server systemd service
 if [[ -f "$INSTALL_DIR/scripts/meshanchor-map.service" ]]; then
     # Rendered for THIS host's operator — the shipped unit carries
@@ -1579,41 +1592,11 @@ if [[ -f "$INSTALL_DIR/scripts/meshanchor-map.service" ]]; then
         echo -e "  ${RED}✗ meshanchor-map.service NOT installed — no operator login resolved; re-run as: sudo bash scripts/install_noc.sh (or set MESHANCHOR_OPERATOR=<user>)${NC}"
     fi
 else
-    # Inline service definition (fallback)
-    cat > /etc/systemd/system/meshanchor-map.service << 'MAP_SERVICE'
-[Unit]
-Description=MeshAnchor Map Server - NOC Web Interface
-Documentation=https://github.com/Nursedude/meshanchor
-After=network.target meshtasticd.service
-Wants=meshtasticd.service
-
-[Service]
-Type=simple
-User=root
-WorkingDirectory=/opt/meshanchor/src
-RuntimeDirectory=meshanchor
-RuntimeDirectoryPreserve=yes
-ExecStart=/bin/bash -c 'if [ -x /opt/meshanchor/venv/bin/python ]; then exec /opt/meshanchor/venv/bin/python -m utils.map_data_service --daemon --port 5000; else exec python3 -m utils.map_data_service --daemon --port 5000; fi'
-ExecStop=/bin/kill -TERM $MAINPID
-TimeoutStopSec=10
-Restart=on-failure
-RestartSec=5
-Environment=PYTHONUNBUFFERED=1
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=meshanchor-map
-
-[Install]
-WantedBy=multi-user.target
-MAP_SERVICE
-    echo -e "  ${GREEN}✓ meshanchor-map.service created${NC}"
+    echo -e "  ${RED}✗ meshanchor-map.service NOT installed — $INSTALL_DIR/scripts/meshanchor-map.service is missing; re-run the installer from a full checkout${NC}"
 fi
 
 # Install MeshAnchor Daemon systemd service (headless NOC services: gateway bridge,
 # node tracker, MQTT subscriber — feeds /api/status when no TUI is running).
-# Pre-create XDG dirs under /root so systemd's ReadWritePaths bind-mounts succeed
-# (User=root + ProtectHome=read-only otherwise blocks first-run dir creation).
-mkdir -p /root/.config/meshanchor /root/.local/share/meshanchor /root/.cache/meshanchor
 if [[ -f "$INSTALL_DIR/scripts/meshanchor-daemon.service" ]]; then
     # Rendered for THIS host's operator — the shipped unit carries
     # __MESHANCHOR_USER__/__MESHANCHOR_HOME__ placeholders (#151 item 1).
@@ -1626,39 +1609,7 @@ if [[ -f "$INSTALL_DIR/scripts/meshanchor-daemon.service" ]]; then
         echo -e "  ${RED}✗ meshanchor-daemon.service NOT installed — no operator login resolved; re-run as: sudo bash scripts/install_noc.sh (or set MESHANCHOR_OPERATOR=<user>)${NC}"
     fi
 else
-    # Inline service definition (fallback)
-    cat > /etc/systemd/system/meshanchor-daemon.service << 'DAEMON_SERVICE'
-[Unit]
-Description=MeshAnchor Daemon - Headless NOC Services
-Documentation=https://github.com/Nursedude/meshanchor
-After=network.target rnsd.service
-After=meshtasticd.service
-
-[Service]
-Type=simple
-User=root
-WorkingDirectory=/opt/meshanchor
-ExecStart=/bin/bash -c 'if [ -x /opt/meshanchor/venv/bin/python ]; then exec /opt/meshanchor/venv/bin/python /opt/meshanchor/src/daemon.py start --foreground; else exec python3 /opt/meshanchor/src/daemon.py start --foreground; fi'
-ExecStop=/bin/bash -c 'if [ -x /opt/meshanchor/venv/bin/python ]; then exec /opt/meshanchor/venv/bin/python /opt/meshanchor/src/daemon.py stop; else exec python3 /opt/meshanchor/src/daemon.py stop; fi'
-ExecReload=/bin/kill -HUP $MAINPID
-PIDFile=/run/meshanchor/meshanchord.pid
-Restart=on-failure
-RestartSec=10
-# No WatchdogSec: daemon.py does not sd_notify; would cause SIGABRT loop.
-RuntimeDirectory=meshanchor
-RuntimeDirectoryPreserve=yes
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=/var/log /tmp /home /run/meshanchor -/root/.config/meshanchor -/root/.local/share/meshanchor -/root/.cache/meshanchor
-PrivateTmp=true
-Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=/opt/meshanchor/src
-
-[Install]
-WantedBy=multi-user.target
-DAEMON_SERVICE
-    echo -e "  ${GREEN}✓ meshanchor-daemon.service created${NC}"
+    echo -e "  ${RED}✗ meshanchor-daemon.service NOT installed — $INSTALL_DIR/scripts/meshanchor-daemon.service is missing; re-run the installer from a full checkout${NC}"
 fi
 
 # Update systemd service to use orchestrator

@@ -1,0 +1,215 @@
+"""SEC-3: the map and the daemon run as the operator, never root.
+
+The map listens on the LAN and was shipped ``User=root``. The shipped units now
+carry the operator placeholder, and ``ma_drop_root_units`` converts a box that
+still runs the old ones. Run here for real against a scratch unit dir, with a
+``systemctl`` that keeps state and can be told to fail.
+"""
+import os
+import pwd
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+LIB = REPO / "scripts" / "lib" / "unit_render.sh"
+ME = pwd.getpwuid(os.getuid()).pw_name
+MAP, DAEMON = "meshanchor-map.service", "meshanchor-daemon.service"
+OLD = "[Unit]\nDescription=x\n\n[Service]\nType=simple\nUser=root\nExecStart=/bin/x --port 5000\n{pin}"
+PIN = f"Environment=SUDO_USER={ME}\n"
+
+pytestmark = pytest.mark.skipif(ME == "root", reason="the operator cannot be root")
+
+SHIM = r'''#!/bin/bash
+S="$SHIM_STATE"; echo "$*" >> "$S/calls"
+case "$1" in
+  is-active) [[ -e "$S/active.${@: -1}" ]] ;;
+  stop) shift; [[ -e "$S/fail_stop" ]] && exit 1; for u; do rm -f "$S/active.$u"; done ;;
+  start) shift; for u; do
+      # "dies as the operator": up as root, down once converted
+      if [[ -e "$S/dies.$u" ]] && ! grep -q '^User=root' "$UNITS/$u"; then continue; fi
+      : > "$S/active.$u"; done ;;
+  daemon-reload) ;;
+esac
+'''
+
+
+@pytest.fixture
+def box(tmp_path):
+    class Box:
+        units, state, bindir = tmp_path / "units", tmp_path / "state", tmp_path / "bin"
+
+        def write(self, name, pin=PIN):
+            (self.units / name).write_text(OLD.format(pin=pin))
+
+        def up(self, *names):
+            for n in names:
+                (self.state / f"active.{n}").touch()
+
+        def active(self):
+            return sorted(p.name[7:] for p in self.state.glob("active.*"))
+
+        def calls(self):
+            f = self.state / "calls"
+            return f.read_text().splitlines() if f.exists() else []
+
+        def run(self, *names, **env):
+            e = {**os.environ, "PATH": f"{self.bindir}:{os.environ['PATH']}",
+                 "SHIM_STATE": str(self.state), "UNITS": str(self.units),
+                 "MA_DROP_ROOT_SETTLE": "0", "MA_CLAIM_FROM": "nobody",
+                 "MESHANCHOR_OPERATOR": "", **env}
+            return subprocess.run(
+                ["bash", "-c", '. "$1"; d="$2"; shift 2; ma_drop_root_units "$d" "$@"',
+                 "_", str(LIB), str(self.units), *(names or (MAP, DAEMON))],
+                env=e, capture_output=True, text=True, timeout=30)
+    b = Box()
+    for d in (b.units, b.state, b.bindir):
+        d.mkdir()
+    (b.bindir / "systemctl").write_text(SHIM)
+    (b.bindir / "systemctl").chmod(0o755)
+    # The real one would change this machine's groups.
+    (b.bindir / "usermod").write_text('#!/bin/bash\necho "usermod $*" >> "$SHIM_STATE/calls"\n')
+    (b.bindir / "usermod").chmod(0o755)
+    return b
+
+
+def _user(box, name):
+    return re.findall(r"^User=(.*)$", (box.units / name).read_text(), re.M)
+
+
+def test_shipped_map_and_daemon_never_run_as_root():
+    for unit in (MAP, DAEMON):
+        body = (REPO / "scripts" / unit).read_text()
+        assert re.findall(r"^User=(.*)$", body, re.M) == ["__MESHANCHOR_USER__"], unit
+        assert re.findall(r"^Group=(.*)$", body, re.M) == ["__MESHANCHOR_GROUP__"], unit
+
+
+def test_the_shipped_map_unit_says_which_address_it_listens_on():
+    body = (REPO / "scripts" / MAP).read_text()
+    assert body.count("--daemon") == body.count("--daemon --host 0.0.0.0 ") == 2
+    assert "listens on **every interface**" in (REPO / "SECURITY.md").read_text()
+
+
+def test_the_daemon_never_makes_root_owned_folders_in_the_operators_home():
+    for line in (REPO / "scripts" / DAEMON).read_text().splitlines():
+        if line.startswith("ExecStartPre=+"):
+            assert line.startswith("ExecStartPre=+/usr/sbin/runuser -u __MESHANCHOR_USER__ -- "), line
+
+
+def test_the_installer_has_no_second_copy_of_either_unit():
+    body = (REPO / "scripts" / "install_noc.sh").read_text()
+    for unit in (MAP, DAEMON):
+        assert f"cat > /etc/systemd/system/{unit}" not in body
+
+
+@pytest.mark.parametrize("script,writer", [
+    ("update.sh", "if ma_refresh_installed_units"),
+    ("install_noc.sh", "ma_render_unit "),
+    ("deploy_noc.sh", "ma_render_unit "),
+])
+def test_every_writer_converts_before_it_writes(script, writer):
+    """A new unit over root-owned files starts and then cannot write."""
+    lines = [ln.split("#")[0] for ln in (REPO / "scripts" / script).read_text().splitlines()]
+    convert = [i for i, ln in enumerate(lines) if "ma_drop_root_units " in ln]
+    write = [i for i, ln in enumerate(lines) if writer in ln]
+    assert convert and write and convert[0] < write[0], (convert, write)
+
+
+def test_converts_both_and_restarts_only_what_ran(box):
+    box.write(MAP), box.write(DAEMON)
+    box.up(DAEMON)
+    r = box.run()
+    assert r.returncode == 0, r.stderr
+    assert _user(box, MAP) == _user(box, DAEMON) == [ME]
+    assert box.active() == [DAEMON]                       # the stopped map stays stopped
+    assert "--port 5000" in (box.units / MAP).read_text()     # the rest is untouched
+    assert not list(box.units.glob(".*root"))
+
+
+def test_nothing_to_do_touches_nothing(box):
+    box.write(MAP)
+    (box.units / MAP).write_text(OLD.format(pin=PIN).replace("User=root", f"User={ME}"))
+    box.up(MAP)
+    assert box.run().returncode == 1
+    assert box.calls() == []
+
+
+def test_a_drop_in_that_already_names_the_operator_counts(box):
+    """meshanchor-server: root in the unit, the operator in a drop-in."""
+    box.write(MAP)
+    (box.units / f"{MAP}.d").mkdir()
+    (box.units / f"{MAP}.d" / "user.conf").write_text(f"[Service]\nUser={ME}\n")
+    assert box.run().returncode == 1
+    assert _user(box, MAP) == ["root"] and box.calls() == []
+
+
+def test_no_user_line_is_root(box):
+    box.write(MAP)
+    (box.units / MAP).write_text(OLD.format(pin=PIN).replace("User=root\n", ""))
+    assert box.run().returncode == 0
+    assert _user(box, MAP) == [ME]
+
+
+def test_a_unit_that_does_not_stay_up_puts_everything_back(box):
+    box.write(MAP), box.write(DAEMON)
+    before = (box.units / MAP).read_text()
+    box.up(MAP, DAEMON)
+    (box.state / f"dies.{MAP}").touch()
+    r = box.run()
+    assert r.returncode == 2 and "NOT converted" in r.stderr and MAP in r.stderr
+    assert (box.units / MAP).read_text() == (box.units / DAEMON).read_text() == before
+    assert box.active() == [DAEMON, MAP]                  # both running again, as before
+
+
+def test_a_drop_in_that_forces_root_is_put_back_not_half_done(box):
+    box.write(MAP)
+    (box.units / f"{MAP}.d").mkdir()
+    (box.units / f"{MAP}.d" / "z.conf").write_text("[Service]\nUser=root\n")
+    box.up(MAP)
+    assert box.run().returncode == 2
+    assert _user(box, MAP) == ["root"] and box.active() == [MAP]
+
+
+def test_a_unit_without_a_pin_is_refused_untouched(box):
+    """Its data lives under /root: converted, it would start empty."""
+    box.write(MAP, pin="")
+    box.up(MAP)
+    r = box.run(SUDO_USER=ME)
+    assert r.returncode == 2 and "/root" in r.stderr
+    assert _user(box, MAP) == ["root"] and box.calls() == []
+
+
+def test_a_failed_stop_changes_nothing(box):
+    box.write(MAP)
+    box.up(MAP)
+    (box.state / "fail_stop").touch()
+    assert box.run().returncode == 2
+    assert _user(box, MAP) == ["root"] and box.active() == [MAP]
+
+
+def test_claim_hands_over_files_but_never_follows_a_link(tmp_path):
+    """chown is recorded, not run: only root can really give files away."""
+    home, bindir = tmp_path / "home", tmp_path / "bin"
+    data = home / ".config" / "meshanchor"
+    (data / "sub").mkdir(parents=True)
+    (data / "sub" / "a.db").touch()
+    (data / "link").symlink_to("/etc/hostname")
+    (home / ".cache").mkdir()
+    (home / ".cache" / "meshanchor").symlink_to("/etc")
+    bindir.mkdir()
+    (bindir / "chown").write_text('#!/bin/bash\necho "$PWD $*" >> "$OUT"\n')
+    (bindir / "getent").write_text(f'#!/bin/bash\necho "{ME}:x:1:1::{home}:/bin/sh"\n')
+    for f in bindir.iterdir():
+        f.chmod(0o755)
+    out = tmp_path / "out"
+    r = subprocess.run(["bash", "-c", '. "$1"; ma_claim_operator_data "$2"',
+                        "_", str(LIB), ME],
+                       env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+                            "OUT": str(out), "MA_CLAIM_FROM": ME},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    said = out.read_text()
+    assert "a.db" in said and "-h " in said
+    assert "link" not in said and "/etc" not in said

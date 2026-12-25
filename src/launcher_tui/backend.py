@@ -113,6 +113,15 @@ def _dialog_env(environ, available: Optional[frozenset]) -> Optional[dict]:
     return env
 
 
+def blank_secret(typed: Optional[str]) -> Optional[str]:
+    """A masked box is NOT stripped (a secret's own spaces are part of it), so
+    at a "blank = none" prompt a whitespace-only answer must still mean none:
+    ONE rule for every such prompt (MeshForge twin). None (Esc) passes through."""
+    if typed is not None and not typed.strip():
+        return ""
+    return typed
+
+
 def clear_screen() -> None:
     """Clear the terminal including scrollback buffer.
 
@@ -159,7 +168,8 @@ class DialogBackend:
     def available(self) -> bool:
         return self.backend is not None
 
-    def _run(self, args: List[str], timeout: Optional[int] = None) -> Tuple[int, str]:
+    def _run(self, args: List[str], timeout: Optional[int] = None,
+             strip: bool = True) -> Tuple[int, str]:
         """
         Run dialog/whiptail command and return (returncode, output).
 
@@ -174,6 +184,8 @@ class DialogBackend:
                 so when the terminal disconnects the process receives SIGHUP
                 and terminates naturally — no timeout needed for orphan
                 prevention.
+            strip: False keeps the answer's own leading/trailing spaces
+                (a password's are part of it).
         """
         import tempfile
 
@@ -229,7 +241,9 @@ class DialogBackend:
             # CTYPE) must not decide — an ascii decode raised out of _run
             # (Fable MA r1 F2).
             with open(tmp_path, 'r', encoding='utf-8', errors='replace') as f:
-                output = f.read().strip()
+                output = f.read()
+            if strip:
+                output = output.strip()
 
             if result.returncode != 0:
                 try:
@@ -573,6 +587,25 @@ class DialogBackend:
             init
         ]
         code, output = self._run(args)
+        if code == 0:
+            return output
+        return None
+
+    def passwordbox(self, title: str, text: str,
+                    height: int = None, width: int = None) -> Optional[str]:
+        """Masked input for a SECRET (whiptail and dialog both have
+        --passwordbox): what is typed never echoes to the terminal, tmux
+        scrollback or a screen share. No ``init``: a default would ride argv,
+        where ``ps`` shows it. Not stripped: a secret's own spaces are part of
+        it. MeshForge twin (52847ae5)."""
+        h = height if height is not None else self.height
+        w = width if width is not None else self.width
+        args = ['--title', title, '--passwordbox', text, str(h), str(w)]
+        if self.backend == 'dialog':
+            # dialog echoes NOTHING by default; --insecure shows one '*' per
+            # key, as whiptail does
+            args.insert(0, '--insecure')
+        code, output = self._run(args, strip=False)
         if code == 0:
             return output
         return None

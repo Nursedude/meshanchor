@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Optional, Dict, Any
 
+from backend import blank_secret
 from handler_protocol import BaseHandler
 from utils.mqtt_defaults import (
     MESHTASTIC_PUBLIC_PASSWORD,
@@ -680,10 +681,10 @@ class MQTTHandler(BaseHandler):
                 if username is not None:
                     config['username'] = username or ""
 
-                password = self.ctx.dialog.inputbox(
-                    "Password", "Enter MQTT password (blank for none):", init='')
+                password = blank_secret(self.ctx.dialog.passwordbox(
+                    "Password", "Enter MQTT password (blank for none):"))
                 if password is not None:
-                    config['password'] = password or ""
+                    config['password'] = password
 
             elif choice == "autostart":
                 current = config.get('auto_start', False)
@@ -1082,8 +1083,8 @@ class MQTTHandler(BaseHandler):
             "Username", "MQTT username (blank for anonymous):",
             init=config.get('username', ''))
 
-        password = self.ctx.dialog.inputbox(
-            "Password", "MQTT password (blank for none):", init='')
+        password = blank_secret(self.ctx.dialog.passwordbox(
+            "Password", "MQTT password (blank for none):"))
 
         # TLS is ASKED for this broker:port, never inherited from another
         # broker (mqtt-private-form-resets-tls, 2026-11-01; twin of MeshForge
