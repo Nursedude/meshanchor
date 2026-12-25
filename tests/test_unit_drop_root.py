@@ -27,9 +27,16 @@ S="$SHIM_STATE"; echo "$*" >> "$S/calls"
 case "$1" in
   is-active) [[ -e "$S/active.${@: -1}" ]] ;;
   stop) shift; [[ -e "$S/fail_stop" ]] && exit 1; for u; do rm -f "$S/active.$u"; done ;;
+  reset-failed) shift; for u; do rm -f "$S/starts.$u"; done ;;
   start) shift; for u; do
+      # systemd's start limit: 3 until reset-failed; a dying unit uses them up
+      # on its automatic restarts
+      n=$(cat "$S/starts.$u" 2>/dev/null || echo 0)
+      if [[ $n -ge 3 || -e "$S/stuck.$u" ]]; then exit 1; fi
+      echo $((n + 1)) > "$S/starts.$u"
       # "dies as the operator": up as root, down once converted
-      if [[ -e "$S/dies.$u" ]] && ! grep -q '^User=root' "$UNITS/$u"; then continue; fi
+      if [[ -e "$S/dies.$u" ]] && ! grep -q '^User=root' "$UNITS/$u"; then
+        echo 3 > "$S/starts.$u"; continue; fi
       : > "$S/active.$u"; done ;;
   daemon-reload) ;;
   show) if [[ -e "$S/loops.${@: -1}" ]] && ! grep -q '^User=root' "$UNITS/${@: -1}"; then echo 3; else echo 0; fi ;;
@@ -164,6 +171,14 @@ def test_a_unit_that_does_not_stay_up_puts_everything_back(box):
     assert box.active() == [DAEMON, MAP]                  # both running again, as before
 
 
+def test_a_rollback_that_cannot_start_a_service_says_it_is_down(box):
+    """Review r3: "put back as root" was printed whatever the start said."""
+    box.write(MAP), box.up(MAP)
+    (box.state / f"stuck.{MAP}").touch()
+    r = box.run()
+    assert r.returncode == 2 and f"{MAP} is DOWN" in r.stderr
+
+
 def test_a_drop_in_that_forces_root_is_put_back_not_half_done(box):
     box.write(MAP)
     (box.units / f"{MAP}.d").mkdir()
@@ -290,4 +305,7 @@ def test_claim_hands_over_files_but_never_follows_a_link(tmp_path):
     assert r.returncode == 1 and r.stderr.count("through a link") == 2, r.stderr
     said = out.read_text()
     assert "a.db" in said and "-h " in said
+    lines = said.splitlines()                      # the parents, themselves only
+    for parent in ("./.config", "./.cache"):
+        assert any(ln.startswith(f"{home} -h ") and ln.endswith(f" {parent}") for ln in lines), said
     assert "./link" not in said and "outside" not in said

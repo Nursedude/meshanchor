@@ -33,7 +33,7 @@ runs_as() {  # unit user: active, and its main process belongs to user
 }
 answers() {
     local i
-    for i in $(seq 1 30); do
+    for ((i = 0; i < 30; i++)); do
         curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:5002/healthz && return 0
         sleep 1
     done
@@ -43,6 +43,9 @@ convert() {  # as update.sh does it
     sudo env MESHANCHOR_OPERATOR= bash -c '
         . "$1/scripts/lib/unit_render.sh"; shift
         ma_drop_root_units /etc/systemd/system "$@"' _ "$APP" "$MAP" "$DAEMON"
+}
+fresh_count() {  # the map allows 3 starts in 60 s; the drill's own must not use them up
+    sudo systemctl reset-failed "$MAP" "$DAEMON" 2>/dev/null || true
 }
 old_units() {
     local u
@@ -54,6 +57,7 @@ old_units() {
             "$APP/scripts/lib/unit_render.sh" "/tmp/$u" "$ETC/$u" "$ME"
     done
     sudo systemctl daemon-reload
+    fresh_count
     sudo systemctl start "$MAP" "$DAEMON"
     sleep 8
     runs_as "$MAP" root; runs_as "$DAEMON" root; answers
@@ -67,15 +71,25 @@ cp -a "$REPO/." "$APP/"
 python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install -q -r "$APP/requirements/core.txt" -r "$APP/requirements/mqtt.txt"
 
-echo "== 1. a unit that cannot run as the operator: both go back to root"
-old_units
-sudo mkdir -p "$ETC/$MAP.d"
-printf '[Service]\nExecStartPre=/usr/bin/test -w /etc\n' | sudo tee "$ETC/$MAP.d/needs-root.conf" >/dev/null
-sudo systemctl daemon-reload
-rc=0; convert || rc=$?
-[[ $rc -eq 2 ]] || die "wanted rc 2 (not converted), got $rc"
-runs_as "$MAP" root; runs_as "$DAEMON" root; answers
-sudo rm -r "$ETC/$MAP.d"
+must_go_back() {  # drop-in body, what the refusal must say
+    local rc=0 said
+    old_units
+    sudo mkdir -p "$ETC/$MAP.d"
+    printf '[Service]\n%s\n' "$1" | sudo tee "$ETC/$MAP.d/drill.conf" >/dev/null
+    sudo systemctl daemon-reload
+    said="$(convert 2>&1)" || rc=$?
+    echo "$said"
+    [[ $rc -eq 2 ]] || die "wanted rc 2 (not converted), got $rc"
+    [[ "$said" == *"$2"* && "$said" == *"put back as root"* ]] || die "refused for another reason"
+    [[ "$said" != *"is DOWN"* ]] || die "the rollback left a service down"
+    runs_as "$MAP" root; runs_as "$DAEMON" root; answers
+    sudo rm -r "$ETC/$MAP.d"
+}
+echo "== 1a. a map that cannot start as the operator: both go back to root"
+must_go_back 'ExecStartPre=/usr/bin/test -w /etc' "$MAP did not stay up"
+echo "== 1b. a map that starts, dies after 8 s and starts again"
+must_go_back "RestartSec=1
+ExecStartPost=/bin/sh -c '[ -w /etc ] || (sleep 8; kill -KILL \$MAINPID) &'" "keeps restarting"
 
 echo "== 2. the upgrade, after a crash that left a restart count"
 old_units
@@ -90,6 +104,7 @@ sudo env MESHANCHOR_OPERATOR= bash -c '. "$1/scripts/lib/unit_render.sh"
     ma_refresh_installed_units "$1/scripts" /etc/systemd/system "$2"' _ "$APP" "$DAEMON" || die "refresh"
 grep -q runuser "$ETC/$DAEMON" || die "the new daemon unit did not land"
 sudo systemctl daemon-reload
+fresh_count
 sudo systemctl restart "$DAEMON" "$MAP"
 sleep 15
 runs_as "$MAP" "$ME"; runs_as "$DAEMON" "$ME"; answers
@@ -98,7 +113,7 @@ for u in "$MAP" "$DAEMON"; do
 done
 left="$(sudo find "${DATA[@]}" /run/meshanchor -user root 2>/dev/null || true)"
 [[ -z "$left" ]] || die "root still owns: $left"
-[[ -z "$(sudo find "$ETC" -maxdepth 1 -name '.*meshanchor*' -o -maxdepth 1 -name '.ma_drop_root')" ]] || die "leftovers in $ETC"
+[[ -z "$(sudo find "$ETC" -maxdepth 1 \( -name '.*meshanchor*' -o -name '.ma_drop_root' \))" ]] || die "leftovers in $ETC"
 rc=0; convert || rc=$?
 [[ $rc -eq 1 ]] || die "a second run should find nothing to do, got $rc"
 denied="$(sudo journalctl --no-pager -u "$MAP" -u "$DAEMON" "_UID=$(id -u)" | grep -iE 'permission denied|read-only file system' || true)"
@@ -106,7 +121,8 @@ denied="$(sudo journalctl --no-pager -u "$MAP" -u "$DAEMON" "_UID=$(id -u)" | gr
 
 echo "== 4. a fresh home: the daemon makes its own folders"
 sudo systemctl stop "$DAEMON" "$MAP"
-for d in "${DATA[@]}"; do mv "$d" "$d.old"; done
+for d in "${DATA[@]}"; do mv "$d" "$d.old" || die "cannot move $d"; done
+fresh_count
 sudo systemctl start "$DAEMON" "$MAP"
 sleep 8
 runs_as "$MAP" "$ME"; runs_as "$DAEMON" "$ME"; answers

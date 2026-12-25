@@ -140,7 +140,7 @@ ma_repair_installed_units() {
 # another disk) is left to a human, unless root owns nothing in it.
 #   ma_claim_operator_data <user> [check]    check: report, change nothing
 ma_claim_operator_data() {
-    local user="$1" mode="${2:-}" home real group d rc=0
+    local user="$1" mode="${2:-}" home real group d name parent rc=0
     _ma_valid_login "$user" || return 1
     home="$(getent passwd "$user" | cut -d: -f6)"
     group="$(id -gn "$user" 2>/dev/null)"
@@ -152,11 +152,22 @@ ma_claim_operator_data() {
             cd "$home/$d" || exit 1
             if [[ "$(pwd -P)" != "$real/$d" ]]; then
                 [[ -n "$(find . -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -print -quit)" ]] || exit 0
-                echo "unit_render: $home/$d is reached through a link, and root owns files in $(pwd -P). If that is your MeshAnchor data: sudo systemctl stop meshanchor-map meshanchor-daemon; sudo chown -R $user:$group '$(pwd -P)'; run this again; then start both services" >&2
+                echo "unit_render: $home/$d is reached through a link, and root owns files in $(pwd -P). If that is your MeshAnchor data: sudo systemctl stop meshanchor-map meshanchor-daemon; sudo chown -R $user:$group $(printf '%q' "$(pwd -P)"); run this again; then start both services" >&2
                 exit 1
             fi
             [[ "$mode" != check ]] || exit 0
             find . -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -execdir chown -h "$user:$group" {} +
+        ) || rc=1
+    done
+    [[ "$mode" != check ]] || return "$rc"
+    # The folders above them, when root's `mkdir -p` made those too: the folder
+    # itself, never what else is in it, and never through a link.
+    for name in .config .cache .local .local/share; do
+        parent="$real/$name"; parent="${parent%/*}"; name="${name##*/}"
+        [[ -d "$parent/$name" && ! -L "$parent/$name" ]] || continue
+        (
+            cd "$parent" && [[ "$(pwd -P)" == "$parent" ]] || exit 0
+            find "./$name" -maxdepth 0 -type d -user "${MA_CLAIM_FROM:-root}" -execdir chown -h "$user:$group" {} +
         ) || rc=1
     done
     return "$rc"
@@ -171,6 +182,14 @@ _ma_unit_user() {
         while IFS= read -r line; do u="${line#User=}"; done < <(grep '^User=' "$f")
     done
     echo "${u:-root}"
+}
+
+# Start units, forgetting earlier starts first: the map allows 3 in 60 s, so a
+# map that died quickly could have its ROLLBACK start refused (review r3).
+_ma_start_units() {
+    [[ $# -gt 0 ]] || return 0
+    systemctl reset-failed "$@" 2>/dev/null || true
+    systemctl start "$@"
 }
 
 # The services are up again: drop the record, give the caller its traps back.
@@ -210,7 +229,7 @@ ma_drop_root_units() {
         done
         systemctl daemon-reload
         while IFS= read -r unit; do
-            [[ -n "$unit" ]] && systemctl start "$unit"
+            [[ -n "$unit" ]] && _ma_start_units "$unit"
         done < "$record"
         rm -f "$record"
     fi
@@ -250,7 +269,7 @@ ma_drop_root_units() {
     old_traps="$(trap -p HUP INT TERM PIPE)"
     trap '' HUP INT TERM PIPE
     if [[ ${#active[@]} -gt 0 ]] && ! systemctl stop "${active[@]}"; then
-        systemctl start "${active[@]}"
+        _ma_start_units "${active[@]}"
         _ma_drop_root_end "$record" "$old_traps"
         echo "unit_render: could not stop ${active[*]}; units still root" >&2
         return 2
@@ -264,7 +283,7 @@ ma_drop_root_units() {
     [[ -n "$bad" ]] || ma_claim_operator_data "$user" || bad="file ownership"
     systemctl daemon-reload || bad="${bad:-daemon-reload}"
     if [[ -z "$bad" && ${#active[@]} -gt 0 ]]; then
-        systemctl start "${active[@]}" || bad="start"
+        _ma_start_units "${active[@]}" || bad="start"
         sleep "${MA_DROP_ROOT_SETTLE:-12}"      # longer than RestartSec=10
         for unit in "${active[@]}"; do
             systemctl is-active --quiet "$unit" || bad="$unit did not stay up"
@@ -279,8 +298,12 @@ ma_drop_root_units() {
             [[ -f "$dir/.$unit.root" ]] && mv -f "$dir/.$unit.root" "$dir/$unit"
         done
         systemctl daemon-reload
-        [[ ${#active[@]} -eq 0 ]] || systemctl start "${active[@]}"
+        _ma_start_units ${active[@]+"${active[@]}"} || true
         _ma_drop_root_end "$record" "$old_traps"
+        for unit in ${active[@]+"${active[@]}"}; do
+            systemctl is-active --quiet "$unit" \
+                || echo "unit_render: $unit is DOWN and was running before; start it: sudo systemctl start $unit" >&2
+        done
         echo "unit_render: NOT converted — $bad; ${todo[*]} put back as root. Check: journalctl -u ${todo[0]}" >&2
         return 2
     fi
