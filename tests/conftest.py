@@ -342,13 +342,30 @@ def _isolate_mosquitto_scan(_per_test_isolation_dir):
         if mod is None or not hasattr(mod, "_default_conf_dir"):
             continue
         real = mod.MESHANCHOR_CONF_PATH
-        saved.append((mod, mod._default_conf_dir))
+        saved.append((mod, "_default_conf_dir", mod._default_conf_dir))
         mod._default_conf_dir = (
             lambda _m=mod, _r=real, _t=etc_confd:
             _t if _m.MESHANCHOR_CONF_PATH == _r else _m.MESHANCHOR_CONF_PATH.parent)
+    # the login probe (utils.broker_exposure) never asks this box's live broker
+    # or any service port; a test's own server is on an ephemeral port
+    try:
+        import utils.broker_exposure as _exposure
+    except Exception:            # minimal-deps profile — nothing to isolate
+        _exposure = None
+    if _exposure is not None:
+        def _no_live(host, port, timeout, _real=_exposure._connect):
+            if port < 10000:
+                raise ConnectionRefusedError("tests never ask a live broker")
+            return _real(host, port, timeout)
+
+        def _no_sockets(port, _real=_exposure._sockets):
+            return [] if port < 10000 else _real(port)
+        for attr, fake in (("_connect", _no_live), ("_sockets", _no_sockets)):
+            saved.append((_exposure, attr, getattr(_exposure, attr)))
+            setattr(_exposure, attr, fake)
     yield
-    for mod, fn in saved:
-        mod._default_conf_dir = fn
+    for mod, attr, fn in saved:
+        setattr(mod, attr, fn)
 
 
 @pytest.fixture(autouse=True)
