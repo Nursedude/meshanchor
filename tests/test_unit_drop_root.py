@@ -26,8 +26,6 @@ ROOT_ON_PURPOSE = {
     "meshanchor.service",                   # starts/stops rnsd and meshtasticd (SECURITY.md)
     "meshanchor-daemon-restart.service",    # one `systemctl restart`, from a timer
     "meshanchor-map-restart.service",       # the same, for the map
-    # NOT YET converted, a known gap (SECURITY.md): the radio service itself
-    "meshtasticd-native.service", "meshtasticd-alt.service",
 }
 
 pytestmark = pytest.mark.skipif(ME == "root", reason="the operator cannot be root")

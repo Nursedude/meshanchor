@@ -70,7 +70,8 @@ fi
 # 5. every shipped unit that names an operator uses the placeholder (guard)
 REPO="$HERE/.."
 bad="$(grep -nE '^(User|Group)=|SUDO_USER=|/home/[a-z_]' "$REPO"/scripts/*.service "$REPO"/templates/systemd/*.service 2>/dev/null \
-  | grep -vE '=root$|__MESHANCHOR_(USER|HOME|GROUP)__|:[0-9]+:#')"
+  | grep -vE '=root$|__MESHANCHOR_(USER|HOME|GROUP)__|:[0-9]+:#' \
+  | grep -vE '/meshtasticd-(native|alt)\.service:[0-9]+:(User|Group)=meshtasticd$')"  # the package's service account
 [ -z "$bad" ]; check "no literal login in shipped units${bad:+: $bad}" $?
 
 # 6. no doc installs a placeholder unit verbatim (review F1: INSTALL_FLEET.md

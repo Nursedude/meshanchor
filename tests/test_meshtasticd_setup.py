@@ -40,6 +40,8 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "MAIN_CONFIG", b.conf)
     monkeypatch.setattr(setup, "LOCAL_UNIT", b.local)
     monkeypatch.setattr(setup, "PACKAGE_UNITS", (b.pkg,))
+    monkeypatch.setattr(setup, "ROOT_NODE", tmp_path / "no-node-in-roots-home")
+    monkeypatch.setattr(setup, "HOME", tmp_path / "home")
     monkeypatch.setattr(setup, "_sudo_cmd", lambda c: c)
 
     def write(path, content):
@@ -54,6 +56,8 @@ def box(tmp_path, monkeypatch):
             raise subprocess.TimeoutExpired(argv, 30)
         if argv[0] == "rm":
             Path(argv[-1]).unlink()
+        if argv[0] == "test":
+            return SimpleNamespace(returncode=0 if Path(argv[-1]).exists() else 1, stdout="", stderr="")
         if "is-enabled" in argv:
             return SimpleNamespace(returncode=0 if b.enabled else 1, stdout="", stderr="")
         if argv[:3] == ["systemctl", "show", "-p"]:
@@ -87,7 +91,7 @@ def test_package_unit_is_used_untouched(box):
     assert setup.settle_unit()[0]
     assert not box.local.exists()
     # a reload that failed half-way through an earlier repair is made good
-    assert box.ran == [["systemctl", "daemon-reload"]]
+    assert ["systemctl", "daemon-reload"] in box.ran and not any("reenable" in c for c in box.ran)
     box.fail = "daemon-reload"
     assert not setup.settle_unit()[0]
 
@@ -95,18 +99,19 @@ def test_package_unit_is_used_untouched(box):
 def test_an_existing_unit_is_never_replaced(box):
     box.local.write_text(ROOT_UNIT)
     assert setup.settle_unit()[0]
-    assert box.local.read_text() == ROOT_UNIT and box.ran == []
+    assert box.local.read_text() == ROOT_UNIT and box.ran == [["systemctl", "daemon-reload"]]
 
 
 def test_placeholder_gives_way_to_the_package_unit(box):
     box.local.write_text(PLACEHOLDER)
     assert setup.settle_unit()[0]
     assert not box.local.exists()
-    assert box.ran == [["systemctl", "is-enabled", "meshtasticd"],
-                       ["systemctl", "stop", "meshtasticd"],
-                       ["rm", "-f", str(box.local)],
-                       ["systemctl", "daemon-reload"],
-                       ["systemctl", "reenable", "meshtasticd"]]
+    did = [c for c in box.ran if c[0] in ("systemctl", "rm")]
+    assert did == [["systemctl", "is-enabled", "meshtasticd"],
+                   ["systemctl", "stop", "meshtasticd"],
+                   ["rm", "-f", str(box.local)],
+                   ["systemctl", "daemon-reload"],
+                   ["systemctl", "reenable", "meshtasticd"]]
 
 
 def test_the_repair_does_not_switch_on_start_at_boot(box):
@@ -126,7 +131,7 @@ def test_a_dropin_that_picks_the_command_or_user_is_kept(box, line):
     (folder / "20-gate.conf").write_text("[Service]\nExecStartPre=/bin/true\n")
     (folder / "override.conf").write_text(f"[Service]\n{line}\n")
     assert setup.settle_unit()[0]
-    assert box.local.exists() and box.ran == []
+    assert box.local.exists() and box.ran == [["systemctl", "daemon-reload"]]
 
 
 def test_a_gate_dropin_does_not_keep_the_placeholder(box):
@@ -153,7 +158,7 @@ def test_empty_dangling_and_unreadable_units_are_never_removed(box, tmp_path):
     box.local.unlink()
     box.local.write_bytes(b"\xff\xfe")
     assert not setup.settle_unit()[0] and box.local.exists()
-    assert box.ran == []
+    assert all(c == ["systemctl", "daemon-reload"] for c in box.ran)
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -212,15 +217,17 @@ def test_privileged_commands_ask_for_privilege(box, monkeypatch):
     assert box.ran == [["sudo", "systemctl", "daemon-reload"]]
 
 
-def test_placeholder_stays_when_nothing_can_replace_it(box):
+def test_placeholder_stays_when_nothing_can_replace_it(box, monkeypatch):
     box.local.write_text(PLACEHOLDER)
     box.pkg.unlink()
+    monkeypatch.setattr(setup.shutil, "which", lambda n: None)
     assert not setup.settle_unit()[0]
-    assert box.local.exists() and box.ran == []
+    assert box.local.read_text() == PLACEHOLDER
 
 
-def test_no_unit_anywhere_is_a_failure(box):
+def test_no_unit_anywhere_is_a_failure(box, monkeypatch):
     box.pkg.unlink()
+    monkeypatch.setattr(setup.shutil, "which", lambda n: None)
     assert not setup.settle_unit()[0]
 
 
@@ -306,10 +313,11 @@ def test_a_config_that_cannot_be_written_is_said(box, monkeypatch):
     assert title != "Success" and "read-only" in text
 
 
-def test_install_without_any_unit_starts_nothing(box):
+def test_install_without_any_unit_starts_nothing(box, monkeypatch):
     box.pkg.unlink()
+    monkeypatch.setattr(setup.shutil, "which", lambda n: None)
     (title, text), en = _install(box)
-    assert title != "Success" and "no service file" in text
+    assert title != "Success" and "no service can start one" in text
     en.assert_not_called()
 
 
@@ -357,8 +365,9 @@ def test_orchestrator_uses_the_package_unit_over_a_root_one(box):
             return SimpleNamespace(returncode=0, stdout='ExecStart=/bin/echo "x"', stderr="")
         if argv[0] == "rm":
             Path(argv[-1]).unlink()
-        return SimpleNamespace(returncode=0, stdout="/usr/bin/meshtasticd", stderr="")
-    with patch("subprocess.run", run), patch.object(orch, "_sudo_write") as write:
+        return SimpleNamespace(returncode=1 if argv[0] == "test" else 0,
+                               stdout="/usr/bin/meshtasticd", stderr="")
+    with patch("subprocess.run", run), patch.object(setup, "_sudo_write") as write:
         assert o._fix_stale_placeholder("meshtasticd") is True
         assert not box.local.exists()
         box.local.write_text(PLACEHOLDER)

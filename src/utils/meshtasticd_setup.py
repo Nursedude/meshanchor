@@ -1,22 +1,38 @@
-"""After ``apt install meshtasticd``: use what the Debian package ships.
+"""The one place that decides which meshtasticd service a box runs.
 
-The package brings its own config.yaml, available.d/ and a systemd unit that
-runs the daemon as the ``meshtasticd`` user. This module only fills what is
-missing; it never replaces a config or a unit somebody chose:
+Every installer comes here: scripts/install_noc.sh, the in-app install and the
+orchestrator's repair. The radio must not run as root, and THE RISK IS THE DATA:
+a radio that ran as root keeps the node's identity and channels under /root, and
+under another user it comes back as a NEW node. So:
 
-  * a hand-made or older MeshAnchor unit in /etc keeps running as it is. Its
-    node identity lives in root's home; swapping the unit would start the box
-    as a NEW node.
+  * the Debian package's own unit (it runs as ``meshtasticd``) is used as it is;
+  * a unit somebody chose, or an older install wrote, is never touched. Moving
+    such a radio off root is utils/radio_account.py's job: it takes the data
+    along and proves the result;
   * the "No radio detected" placeholder an old install wrote (it only echoes)
-    is removed, because it hides the package's real unit.
+    gives way to the package's unit;
+  * a self-built binary without the package gets a unit for the ``meshtasticd``
+    user, which is made when missing;
+  * only where this box's node is still under /root and no chosen unit runs it
+    is a root unit written, and the message says so.
+
+BYTE-IDENTICAL in MeshForge and MeshAnchor (MeshForge scripts/parity_check.py).
+
+  sudo python3 src/utils/meshtasticd_setup.py     what the installer runs
 """
 import logging
+import os
+import pwd
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
-from utils.service_check import _sudo_cmd, _sudo_write
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from utils.service_check import _sudo_cmd, _sudo_write  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +45,14 @@ CONFIG_TEMPLATE = Path(__file__).resolve().parents[2] / 'templates' / 'config.ya
 LOCAL_UNIT = Path('/etc/systemd/system/meshtasticd.service')
 PACKAGE_UNITS = (Path('/usr/lib/systemd/system/meshtasticd.service'),
                  Path('/lib/systemd/system/meshtasticd.service'))
+UNIT_TEMPLATE = CONFIG_TEMPLATE.parent / 'systemd' / 'meshtasticd-native.service'
+USER = 'meshtasticd'
+HOME = Path('/var/lib/meshtasticd')
+#: the groups the Debian package gives its user, those that exist here
+GROUPS = ('spi', 'gpio', 'i2c', 'dialout', 'plugdev')
+#: a root radio's data is there once this file is (the folder alone is not:
+#: `meshtasticd --version` as root can leave an empty one)
+ROOT_NODE = Path('/root/.portduino/default/prefs/device.proto')
 
 
 def ensure_main_config() -> Tuple[bool, str]:
@@ -88,43 +112,141 @@ def _dropin_is_a_choice() -> bool:
                for key, _ in _settings(conf.read_text()))
 
 
-def settle_unit() -> Tuple[bool, str]:
-    """Leave exactly one usable meshtasticd unit; never write one."""
-    if LOCAL_UNIT.is_symlink() and str(LOCAL_UNIT.readlink()) == '/dev/null':
-        return False, "the meshtasticd service is masked (switched off on purpose)"
-    if not (LOCAL_UNIT.exists() or LOCAL_UNIT.is_symlink()):
-        if package_unit_present():
-            # Also finishes a repair whose reload failed: systemd would still
-            # run the placeholder it holds in memory.
-            ok, out = _run(['systemctl', 'daemon-reload'])
-            if not ok:
-                return False, f"systemctl daemon-reload failed: {out or 'no reason given'}"
-            return True, "using the package's own service"
-        return False, "the meshtasticd package installed no service file"
+def _there(path: Path) -> bool:
+    return _run(['test', '-e', str(path)])[0]
+
+
+def node_is_roots(running_package: bool = False) -> Optional[bool]:
+    """Is this box's node the one in root's home? None = could not be asked.
+
+    Both homes can hold one: the package migrates by COPY and leaves root's, and
+    its first start makes a new one beside a root radio's. The one written last is
+    the one that ran. ``running_package``: the package's service is already in
+    charge, so only a home without any node of its own says otherwise."""
+    if not _run(['true'])[0]:
+        return None                     # no privilege: `test` below would say "no"
+    if not _there(ROOT_NODE):
+        return False
+    own = HOME / '.portduino' / 'default' / 'prefs' / 'device.proto'
+    if not _there(own):
+        return True
+    return not running_package and _run(['test', str(ROOT_NODE), '-nt', str(own)])[0]
+
+
+def ensure_user() -> Tuple[bool, str]:
+    """The account the Debian package makes, for a binary that came without it."""
+    steps = []
     try:
-        chosen = not is_placeholder(LOCAL_UNIT.read_text()) or _dropin_is_a_choice()
-    except (OSError, UnicodeDecodeError) as e:
-        return False, f"the existing service files could not be read: {e}"
-    if chosen:
-        return True, f"kept the existing service file {LOCAL_UNIT}"
-    if not package_unit_present():
-        return False, (f"{LOCAL_UNIT} is only a placeholder and the package "
-                       "installed no service file")
-    # Stop first: the placeholder stays "active (exited)", and a later start
-    # then returns 0 without starting anything (drilled 2026-12-25).
-    # reenable, not enable: enable leaves the boot link pointing at the file
-    # removed here. Only when it was enabled: this repair must not change
-    # whether the service starts at boot.
-    was_enabled = _run(['systemctl', 'is-enabled', 'meshtasticd'], privileged=False)[0]
-    steps = [['systemctl', 'stop', 'meshtasticd'],
-             ['rm', '-f', str(LOCAL_UNIT)],
-             ['systemctl', 'daemon-reload']]
-    if was_enabled:
-        steps.append(['systemctl', 'reenable', 'meshtasticd'])
+        pwd.getpwnam(USER)
+    except KeyError:
+        steps.append(['useradd', '--system', '--user-group', '--no-create-home',
+                      '--home-dir', str(HOME), '--shell', '/usr/sbin/nologin', USER])
+    # always: a run that stopped after useradd is finished by the next one
+    here = [g for g in GROUPS if _run(['getent', 'group', g], privileged=False)[0]]
+    if here:
+        steps.append(['usermod', '-a', '-G', ','.join(here), USER])
+    steps.append(['install', '-d', '-o', USER, '-g', USER, '-m', '0755', str(HOME)])
+    return _steps(steps)
+
+
+def ready_user() -> Tuple[bool, str]:
+    """The account is there and can read its settings."""
+    ok, out = ensure_user()
+    return _steps([_own_settings()]) if ok else (ok, out)
+
+
+def _steps(steps: List[List[str]]) -> Tuple[bool, str]:
+    """Run each; stop at, and name, the first that fails."""
     for argv in steps:
         ok, out = _run(argv)
         if not ok:
             return False, f"{' '.join(argv)} failed: {out or 'no reason given'}"
+    return True, ""
+
+
+def _own_settings() -> List[str]:
+    """What the package does on install: its user owns the settings folder. The
+    installer's own ssl/ (root, 0700) would keep the web certificate from it."""
+    return ['chown', '-R', '--no-dereference', f'{USER}:{USER}', str(MAIN_CONFIG.parent)]
+
+
+def _write_unit(as_root: bool, before: List[List[str]], dropin: bool) -> Tuple[bool, str]:
+    """``before``, then the unit LAST: a step that failed leaves the old file, so
+    the next try starts over instead of finding a finished-looking service."""
+    binary = shutil.which('meshtasticd')
+    if not binary:
+        return False, "no meshtasticd program was found, so no service can start one"
+    try:
+        text = UNIT_TEMPLATE.read_text().replace('@MESHTASTICD_BIN@', binary)
+    except (OSError, UnicodeDecodeError) as e:
+        return False, f"the service template could not be read: {e}"
+    if as_root:
+        text = text.replace(f'User={USER}\nGroup={USER}\n', 'User=root\n')
+    else:
+        ok, out = ready_user()
+        if not ok:
+            return False, f"the {USER} user could not be made ready: {out}"
+    ok, out = _steps(before)
+    if not ok:
+        return False, out
+    ok, out = _sudo_write(str(LOCAL_UNIT), text)
+    if not ok:
+        return False, f"{LOCAL_UNIT} was not written: {out}"
+    ok, out = _steps([['systemctl', 'daemon-reload']])
+    if not ok:
+        return False, out
+    if dropin:
+        return True, "wrote a service; this box's own drop-in changes who or what it runs"
+    if as_root:
+        return True, ("the radio's data is still in root's home, so its service runs as "
+                      "root and it stays the same node. System > Radio Off Root "
+                      "in the app moves it to its own user")
+    return True, f"wrote a service that runs as the {USER} user"
+
+
+def settle_unit() -> Tuple[bool, str]:
+    """Leave exactly one usable meshtasticd unit."""
+    if LOCAL_UNIT.is_symlink() and str(LOCAL_UNIT.readlink()) == '/dev/null':
+        return False, "the meshtasticd service is masked (switched off on purpose)"
+    reload = ['systemctl', 'daemon-reload']
+    stop: List[List[str]] = []
+    try:
+        chosen = _dropin_is_a_choice()
+        local = LOCAL_UNIT.exists() or LOCAL_UNIT.is_symlink()
+        if local:
+            chosen = chosen or not is_placeholder(LOCAL_UNIT.read_text())
+    except (OSError, UnicodeDecodeError) as e:
+        return False, f"the existing service files could not be read: {e}"
+    package = package_unit_present()
+    if chosen and (local or package):
+        # The reload finishes an earlier try that stopped there: systemd would
+        # still run the placeholder it holds in memory.
+        ok, out = _steps([reload])
+        return ok, (f"kept the existing service file {LOCAL_UNIT}" if local else
+                    "kept the package's service with this box's own changes") if ok else out
+    if local:
+        # Stop first: the placeholder stays "active (exited)", and a later start
+        # then returns 0 without starting anything (drilled 2026-12-25).
+        stop = [['systemctl', 'stop', 'meshtasticd']]
+    in_root = node_is_roots(running_package=package and not local)
+    if in_root is None:
+        return False, "whether root's home holds this node's identity could not be checked"
+    if in_root or not package:
+        return _write_unit(in_root, stop, chosen)
+    if not local:
+        ok, out = _steps([_own_settings(), reload])
+        left = (f". Another node's data is in {ROOT_NODE.parents[1]}: this service does not "
+                "use it") if _there(ROOT_NODE) else ""
+        return ok, f"using the package's own service{left}" if ok else out
+    # reenable, not enable: enable leaves the boot link pointing at the file
+    # removed here. Only when it was enabled: this repair must not change
+    # whether the service starts at boot.
+    steps = [_own_settings(), *stop, ['rm', '-f', str(LOCAL_UNIT)], reload]
+    if _run(['systemctl', 'is-enabled', 'meshtasticd'], privileged=False)[0]:
+        steps.append(['systemctl', 'reenable', 'meshtasticd'])
+    ok, out = _steps(steps)
+    if not ok:
+        return False, out
     logger.info("Removed the placeholder meshtasticd unit; the package's unit applies")
     return True, "replaced the placeholder with the package's own service"
 
@@ -162,3 +284,45 @@ def stays_running(wait_s: float = SETTLE_S) -> Optional[bool]:
     time.sleep(wait_s)
     after = _main_pid()
     return None if after is None else after == before
+
+
+class Installed(NamedTuple):
+    running: Optional[bool]     # still up after SETTLE_S; None = could not tell
+    unit: str                   # which service it uses, in words
+    problems: List[str]
+
+
+def finish_install(enable: Callable[..., Tuple[bool, str]]) -> Installed:
+    """What the in-app install does once the program is there. ``enable`` =
+    service_check.enable_service."""
+    problems = [msg for ok, msg in (ensure_main_config(), remove_usb_config()) if not ok]
+    ok, unit = settle_unit()
+    if ok:
+        ok, msg = enable('meshtasticd', start=True)
+        if not ok:
+            problems.append(msg)
+    else:
+        problems.append(unit)
+    if problems:
+        return Installed(False, unit, problems)
+    running = stays_running()
+    if running is None:
+        problems.append("meshtasticd was started, but whether it stays running "
+                        "could not be checked.")
+    elif not running:
+        problems.append("meshtasticd was started but does not stay running. "
+                        "That is expected until your radio is selected.")
+    return Installed(running, unit, problems)
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        print("this needs root (Admin mode)", file=sys.stderr)
+        return 2
+    ok, msg = settle_unit()
+    print(msg, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

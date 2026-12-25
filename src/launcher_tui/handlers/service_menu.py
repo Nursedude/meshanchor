@@ -806,38 +806,9 @@ class ServiceMenuHandler(BaseHandler):
 
             # The package ships config.yaml, available.d/ and its own unit
             # (it runs as the meshtasticd user): fill gaps, replace nothing.
-            from utils.meshtasticd_setup import (
-                SETTLE_S, ensure_main_config, remove_usb_config, settle_unit,
-                stays_running)
-            problems = []
-            ok, msg = ensure_main_config()
-            if not ok:
-                problems.append(msg)
-
-            ok, msg = remove_usb_config()
-            if not ok:
-                problems.append(msg)
-
-            ok, unit_msg = settle_unit()
-            if ok:
-                ok, msg = enable_service('meshtasticd', start=True)
-                if not ok:
-                    problems.append(msg)
-            else:
-                problems.append(unit_msg)
-
-            running = False
-            if not problems:
-                self.ctx.dialog.infobox("Installing", "Checking that meshtasticd stays up...")
-                running = stays_running()
-                if running is None:
-                    problems.append(
-                        "meshtasticd was started, but whether it stays running "
-                        "could not be checked.")
-                elif not running:
-                    problems.append(
-                        "meshtasticd was started but does not stay running. "
-                        "That is expected until your radio is selected.")
+            from utils.meshtasticd_setup import SETTLE_S, finish_install
+            self.ctx.dialog.infobox("Installing", "Starting meshtasticd and checking that it stays up...")
+            done = finish_install(enable_service)
 
             next_step = (
                 "NEXT STEP: Select your HAT config:\n"
@@ -847,14 +818,14 @@ class ServiceMenuHandler(BaseHandler):
                 "  sudo systemctl restart meshtasticd"
             )
             self.ctx.report_action(
-                running,
+                done.running,
                 "Success",
-                f"Native meshtasticd installed ({unit_msg}).\n"
+                f"Native meshtasticd installed ({done.unit}).\n"
                 f"It was still running {SETTLE_S:.0f} seconds after the start.\n\n"
                 "If you use a radio HAT and have not selected it yet:\n" + next_step,
                 "Installed — Setup NOT Finished",
                 "The meshtasticd package is installed, but its setup did not "
-                "finish:\n" + "\n".join(problems) + "\n\n" + next_step,
+                "finish:\n" + "\n".join(done.problems) + "\n\n" + next_step,
             )
 
         except Exception as e:

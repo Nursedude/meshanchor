@@ -34,6 +34,8 @@ from utils.observation import (  # noqa: E402
 TRUTH_PATH = [
     "src/utils/observation.py",
     "src/utils/rnsd_restart_order.py",
+    "src/utils/radio_account.py",
+    "src/utils/meshtasticd_state.py",
 ]
 
 
