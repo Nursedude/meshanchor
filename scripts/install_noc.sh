@@ -1604,6 +1604,8 @@ if [[ -f "$INSTALL_DIR/scripts/meshanchor-daemon.service" ]]; then
     . "$INSTALL_DIR/scripts/lib/unit_render.sh"
     if _u="$(ma_resolve_unit_user /etc/systemd/system/meshanchor-daemon.service)" \
             && ma_render_unit "$INSTALL_DIR/scripts/meshanchor-daemon.service" /etc/systemd/system/meshanchor-daemon.service "$_u"; then
+        ma_grant_dialout "$_u" \
+            || echo -e "  ${YELLOW}⚠ could not add $_u to dialout — a USB serial radio will not open; run: sudo usermod -aG dialout $_u${NC}"
         echo -e "  ${GREEN}✓ meshanchor-daemon.service installed (operator: $_u)${NC}"
     else
         echo -e "  ${RED}✗ meshanchor-daemon.service NOT installed — no operator login resolved; re-run as: sudo bash scripts/install_noc.sh (or set MESHANCHOR_OPERATOR=<user>)${NC}"

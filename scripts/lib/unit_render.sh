@@ -133,18 +133,27 @@ ma_repair_installed_units() {
 }
 
 # Hand the operator what a root-run MeshAnchor service left in their home, so
-# the same service can run as them. Only root-owned entries, never a symlink;
-# -execdir works from inside each folder, so a folder swapped for a link
-# mid-walk cannot aim the chown elsewhere.
+# the same service can run as them. Root does this inside folders the operator
+# controls, so a link must never aim it elsewhere: enter the folder first, then
+# check where we really are (a linked ~/.config is refused), and work from
+# inside (-execdir). Only root-owned entries, never a symlink.
 ma_claim_operator_data() {
-    local user="$1" home group d rc=0
+    local user="$1" home real group d rc=0
     _ma_valid_login "$user" || return 1
     home="$(getent passwd "$user" | cut -d: -f6)"
     group="$(id -gn "$user" 2>/dev/null)"
     [[ -n "$home" && -n "$group" ]] || return 1
-    for d in "$home/.config/meshanchor" "$home/.local/share/meshanchor" "$home/.cache/meshanchor"; do
-        [[ -d "$d" && ! -L "$d" ]] || continue
-        find "$d" -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -execdir chown -h "$user:$group" {} + || rc=1
+    real="$(cd "$home" 2>/dev/null && pwd -P)" || return 1
+    for d in .config/meshanchor .local/share/meshanchor .cache/meshanchor; do
+        [[ -d "$home/$d" ]] || continue
+        (
+            cd "$home/$d" || exit 1
+            if [[ "$(pwd -P)" != "$real/$d" ]]; then
+                echo "unit_render: $home/$d is reached through a link ($(pwd -P)); ownership not changed" >&2
+                exit 1
+            fi
+            find . -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -execdir chown -h "$user:$group" {} +
+        ) || rc=1
     done
     return "$rc"
 }
@@ -160,17 +169,47 @@ _ma_unit_user() {
     echo "${u:-root}"
 }
 
+# The services are up again: drop the record, give the caller its traps back.
+_ma_drop_root_end() {
+    rm -f "$1"
+    trap - HUP INT TERM PIPE
+    [[ -z "$2" ]] || eval "$2"      # `trap -p` output, quoted for this
+}
+
+# USB serial radios are group dialout. Root never needed the group; a service
+# that runs as the operator does.
+ma_grant_dialout() {
+    getent group dialout >/dev/null || return 0
+    id -nG "$1" 2>/dev/null | tr ' ' '\n' | grep -qx dialout && return 0
+    usermod -aG dialout "$1"
+}
+
 # Convert INSTALLED units that still run as root to the operator (SEC-3; the
 # map listens on the LAN). MUST run before a unit is re-rendered: a new unit
 # over root-owned files would start and fail to write. Together, because the
 # map and the daemon share their folders. Units that were running are stopped,
 # converted and started again; units that were not stay stopped. One that does
-# not come back puts EVERY unit back as it was, loudly.
+# not come back puts EVERY unit back as it was, loudly. Signals are ignored
+# while services are down (a dropped ssh session must not leave them there),
+# and a run cut off by power or SIGKILL is picked up by the next one from the
+# record it left (.ma_drop_root: the units that were running).
 # Returns 0 converted, 1 nothing to do, 2 not converted (said why).
 #   ma_drop_root_units <unit-dir> <unit>...
 ma_drop_root_units() {
-    local dir="$1" unit user="" group u todo=() active=() bad="" tmp
+    local dir="$1" unit user="" group u todo=() active=() bad="" n old_traps record
     shift
+    record="$dir/.ma_drop_root"
+    if [[ -f "$record" ]]; then
+        echo "unit_render: an earlier conversion was cut off; putting its units back and starting over" >&2
+        for unit in "$@"; do
+            [[ -f "$dir/.$unit.root" ]] && mv -f "$dir/.$unit.root" "$dir/$unit"
+        done
+        systemctl daemon-reload
+        while IFS= read -r unit; do
+            [[ -n "$unit" ]] && systemctl start "$unit"
+        done < "$record"
+        rm -f "$record"
+    fi
     for unit in "$@"; do
         [[ -f "$dir/$unit" && "$(_ma_unit_user "$dir/$unit")" == root ]] && todo+=("$unit")
     done
@@ -184,33 +223,35 @@ ma_drop_root_units() {
             return 2; }
         user="$u"
         # Without the pin the root service kept its data under /root: a
-        # converted one would start empty. A human moves that data first.
-        if ! grep -q '^Environment=SUDO_USER=' "$dir/$unit" "$dir/$unit".d/*.conf 2>/dev/null; then
-            echo "unit_render: $unit still runs as root — it has no SUDO_USER pin, so its data is under /root; move it to $user's home, then re-run install_noc.sh" >&2
+        # converted one would start empty. A human moves that data first, and
+        # says so by naming the operator (ma_resolve_unit_user checked it).
+        if [[ -z "${MESHANCHOR_OPERATOR:-}" ]] && ! grep -q '^Environment=SUDO_USER=' "$dir/$unit" "$dir/$unit".d/*.conf 2>/dev/null; then
+            echo "unit_render: $unit still runs as root — it has no SUDO_USER pin, so its data is under /root (.config/meshanchor, .local/share/meshanchor); copy what you want to keep to the same folders in $user's home, then re-run with MESHANCHOR_OPERATOR=$user" >&2
             return 2
         fi
     done
     group="$(id -gn "$user")" || return 2
-    # A radio on USB serial is group dialout; root never needed the group.
-    if getent group dialout >/dev/null && ! id -nG "$user" | tr ' ' '\n' | grep -qx dialout; then
-        usermod -aG dialout "$user" || {
-            echo "unit_render: could not add $user to dialout; units still root" >&2; return 2; }
-    fi
+    ma_grant_dialout "$user" || {
+        echo "unit_render: could not add $user to dialout; units still root" >&2; return 2; }
     # Every named unit that runs is stopped, not only the root ones: they
     # share the folders whose owner changes.
     for unit in "$@"; do
         systemctl is-active --quiet "$unit" && active+=("$unit")
     done
+    ( IFS=$'\n'; echo "${active[*]:-}" ) > "$record" || {
+        echo "unit_render: cannot write $record; units still root" >&2; return 2; }
+    old_traps="$(trap -p HUP INT TERM PIPE)"
+    trap '' HUP INT TERM PIPE
     if [[ ${#active[@]} -gt 0 ]] && ! systemctl stop "${active[@]}"; then
         systemctl start "${active[@]}"
+        _ma_drop_root_end "$record" "$old_traps"
         echo "unit_render: could not stop ${active[*]}; units still root" >&2
         return 2
     fi
     for unit in "${todo[@]}"; do
-        tmp="$dir/.$unit.root"
-        cp -p "$dir/$unit" "$tmp" || { bad="$unit (no backup)"; break; }
-        sed -i -e '/^User=/d' -e '/^Group=/d' \
-            -e "s|^\[Service\]\$|[Service]\nUser=$user\nGroup=$group|" "$dir/$unit" \
+        cp -p "$dir/$unit" "$dir/.$unit.root" || { bad="$unit (no backup)"; break; }
+        sed -i -e '/^User=/d' -e '/^Group=/d' -e '/^Environment=SUDO_USER=/d' \
+            -e "s|^\[Service\]\$|[Service]\nUser=$user\nGroup=$group\nEnvironment=SUDO_USER=$user|" "$dir/$unit" \
             && [[ "$(_ma_unit_user "$dir/$unit")" == "$user" ]] || { bad="$unit (edit)"; break; }
     done
     [[ -n "$bad" ]] || ma_claim_operator_data "$user" || bad="file ownership"
@@ -220,6 +261,9 @@ ma_drop_root_units() {
         sleep "${MA_DROP_ROOT_SETTLE:-12}"      # longer than RestartSec=10
         for unit in "${active[@]}"; do
             systemctl is-active --quiet "$unit" || bad="$unit did not stay up"
+            # One sample can land between two crashes; the counter cannot.
+            n="$(systemctl show -p NRestarts --value "$unit")"
+            [[ "${n:-0}" == 0 ]] || bad="$unit keeps restarting ($n times)"
         done
     fi
     if [[ -n "$bad" ]]; then
@@ -229,10 +273,12 @@ ma_drop_root_units() {
         done
         systemctl daemon-reload
         [[ ${#active[@]} -eq 0 ]] || systemctl start "${active[@]}"
+        _ma_drop_root_end "$record" "$old_traps"
         echo "unit_render: NOT converted — $bad; ${todo[*]} put back as root. Check: journalctl -u ${todo[0]}" >&2
         return 2
     fi
     for unit in "${todo[@]}"; do rm -f "$dir/.$unit.root"; done
+    _ma_drop_root_end "$record" "$old_traps"
     echo -e "  ${GREEN:-}✓ now run as $user, not root: ${todo[*]}${NC:-}"
     return 0
 }

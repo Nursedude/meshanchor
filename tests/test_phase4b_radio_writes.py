@@ -617,7 +617,8 @@ class TestTUIDoubleConfirm:
     def test_set_channel_double_confirm(self):
         tui, dialog = _make_tui_with_dialog([True, True])
         dialog.menu.return_value = "1"
-        dialog.inputbox.side_effect = ["#mychan", ""]
+        dialog.inputbox.side_effect = ["#mychan"]
+        dialog.passwordbox.side_effect = [""]          # the secret is masked
         state = {
             "ok": True,
             "radio": {
@@ -632,6 +633,21 @@ class TestTUIDoubleConfirm:
             tui._meshcore_set_channel()
         put_mock.assert_called_once_with("channel/1", {"name": "#mychan"})
         assert dialog.yesno.call_count == 2
+
+    @pytest.mark.parametrize("again,sent", [("ab" * 16, True), ("typo", False), (None, False)])
+    def test_a_secret_typed_blind_is_typed_twice(self, again, sent):
+        tui, dialog = _make_tui_with_dialog([True, True])
+        dialog.menu.return_value = "1"
+        dialog.inputbox.side_effect = ["mychan"]
+        dialog.passwordbox.side_effect = ["ab" * 16, again]
+        state = {"ok": True, "radio": {"max_channels": 4, "channels": []}}
+        with patch.object(tui, "_radio_fetch_state", return_value=state), \
+             patch.object(tui, "_radio_put", return_value={"ok": True, "radio": {}}) as put_mock:
+            tui._meshcore_set_channel()
+        if sent:
+            put_mock.assert_called_once_with("channel/1", {"name": "mychan", "secret": "ab" * 16})
+        else:
+            put_mock.assert_not_called()
 
 
 class TestTUIRegionWarning:

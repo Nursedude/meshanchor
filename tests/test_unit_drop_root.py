@@ -32,6 +32,7 @@ case "$1" in
       if [[ -e "$S/dies.$u" ]] && ! grep -q '^User=root' "$UNITS/$u"; then continue; fi
       : > "$S/active.$u"; done ;;
   daemon-reload) ;;
+  show) if [[ -e "$S/loops.${@: -1}" ]] && ! grep -q '^User=root' "$UNITS/${@: -1}"; then echo 3; else echo 0; fi ;;
 esac
 '''
 
@@ -179,6 +180,62 @@ def test_a_unit_without_a_pin_is_refused_untouched(box):
     r = box.run(SUDO_USER=ME)
     assert r.returncode == 2 and "/root" in r.stderr
     assert _user(box, MAP) == ["root"] and box.calls() == []
+    # ... and what the message says to do next works (review r1: a dead end).
+    assert f"MESHANCHOR_OPERATOR={ME}" in r.stderr
+    assert box.run(MESHANCHOR_OPERATOR=ME).returncode == 0
+    assert _user(box, MAP) == [ME] and box.active() == [MAP]
+    assert f"Environment=SUDO_USER={ME}" in (box.units / MAP).read_text()
+
+
+def test_a_unit_in_a_restart_loop_is_not_converted(box):
+    box.write(MAP), box.up(MAP)
+    (box.state / f"loops.{MAP}").touch()
+    r = box.run()
+    assert r.returncode == 2 and "keeps restarting" in r.stderr
+    assert _user(box, MAP) == ["root"] and box.active() == [MAP]
+
+
+def _claim_shim(box, body):
+    home = box.units.parent / "home"
+    (home / ".config" / "meshanchor").mkdir(parents=True)
+    (home / ".config" / "meshanchor" / "f").touch()
+    (box.bindir / "chown").write_text("#!/bin/bash\n" + body)
+    (box.bindir / "getent").write_text(
+        f'#!/bin/bash\n[[ "$1" == passwd ]] && echo "{ME}:x:1:1::{home}:/bin/sh"\nexit 0\n')
+    for n in ("chown", "getent"):
+        (box.bindir / n).chmod(0o755)
+
+
+@pytest.mark.parametrize("sig", ["HUP", "TERM", "INT"])
+def test_a_dropped_session_does_not_leave_the_services_down(box, sig):
+    """Review r1: a signal during the ownership walk left both stopped."""
+    box.write(MAP), box.write(DAEMON), box.up(MAP, DAEMON)
+    _claim_shim(box, f'kill -{sig} "$(cat "$SHIM_STATE/pid")"\n')
+    r = subprocess.run(
+        ["bash", "-c", 'echo $$ > "$SHIM_STATE/pid"; . "$1"; ma_drop_root_units "$2" "$3" "$4"',
+         "_", str(LIB), str(box.units), MAP, DAEMON],
+        env={**os.environ, "PATH": f"{box.bindir}:{os.environ['PATH']}", "UNITS": str(box.units),
+             "SHIM_STATE": str(box.state), "MA_DROP_ROOT_SETTLE": "0", "MA_CLAIM_FROM": ME,
+             "MESHANCHOR_OPERATOR": ""}, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert box.active() == [DAEMON, MAP] and _user(box, MAP) == [ME]
+
+
+def test_a_killed_run_is_picked_up_by_the_next_one(box):
+    box.write(MAP), box.write(DAEMON), box.up(MAP)
+    _claim_shim(box, 'kill -KILL "$(cat "$SHIM_STATE/pid")"\n')
+    env = {**os.environ, "PATH": f"{box.bindir}:{os.environ['PATH']}", "UNITS": str(box.units),
+           "SHIM_STATE": str(box.state), "MA_DROP_ROOT_SETTLE": "0", "MA_CLAIM_FROM": ME,
+           "MESHANCHOR_OPERATOR": ""}
+    subprocess.run(["bash", "-c", 'echo $$ > "$SHIM_STATE/pid"; . "$1"; ma_drop_root_units "$2" "$3" "$4"',
+                    "_", str(LIB), str(box.units), MAP, DAEMON], env=env, timeout=30)
+    assert box.active() == []                              # killed while down
+    (box.bindir / "chown").write_text("#!/bin/bash\n")
+    r = box.run()
+    assert r.returncode == 0 and "cut off" in r.stderr
+    assert box.active() == [MAP]                           # what ran before, only
+    assert _user(box, MAP) == _user(box, DAEMON) == [ME]
+    assert not list(box.units.glob(".*"))
 
 
 def test_a_failed_stop_changes_nothing(box):
@@ -197,7 +254,12 @@ def test_claim_hands_over_files_but_never_follows_a_link(tmp_path):
     (data / "sub" / "a.db").touch()
     (data / "link").symlink_to("/etc/hostname")
     (home / ".cache").mkdir()
-    (home / ".cache" / "meshanchor").symlink_to("/etc")
+    outside = tmp_path / "outside"                 # stands in for /etc
+    (outside / "meshanchor").mkdir(parents=True)
+    (outside / "meshanchor" / "trusted_networks").touch()
+    (home / ".local").symlink_to(outside)          # review r1: a linked PARENT
+    (outside / "share").symlink_to(outside)
+    (home / ".cache" / "meshanchor").symlink_to(outside / "meshanchor")
     bindir.mkdir()
     (bindir / "chown").write_text('#!/bin/bash\necho "$PWD $*" >> "$OUT"\n')
     (bindir / "getent").write_text(f'#!/bin/bash\necho "{ME}:x:1:1::{home}:/bin/sh"\n')
@@ -209,7 +271,7 @@ def test_claim_hands_over_files_but_never_follows_a_link(tmp_path):
                        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
                             "OUT": str(out), "MA_CLAIM_FROM": ME},
                        capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 1 and r.stderr.count("through a link") == 2, r.stderr
     said = out.read_text()
     assert "a.db" in said and "-h " in said
-    assert "link" not in said and "/etc" not in said
+    assert "./link" not in said and "outside" not in said
