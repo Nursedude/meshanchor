@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from backend import DialogBackend, blank_secret  # noqa: E402
 from handler_test_utils import make_handler_context  # noqa: E402
-from utils.secret_scrub import scrub_secret  # noqa: E402
+from utils.secret_scrub import redact_password_lines, scrub_secret  # noqa: E402
 
 TUI = Path(__file__).resolve().parent.parent / "src" / "launcher_tui"
 
@@ -314,3 +314,55 @@ def test_restore_timeout_message_names_the_real_window(tmp_path, caplog):
         result = db.restore_backup("b1")
     assert got == [7, 7, 7]
     assert result["error"] == "A meshtastic command timed out after 7 s (radio not answering?)"
+
+
+def test_radio_info_hides_the_radios_private_key():
+    """--info prints the security block; whoever reads privateKey reads the
+    radio's direct messages. The public key stays: people compare it."""
+    doc = '"security": {\n  "publicKey": "UFVC",\n  "privateKey": "UFJJVg==",\n  "serialEnabled": true\n}'
+    out = redact_password_lines(doc)
+    assert "UFJJVg" not in out and '"privateKey": "<hidden>"' in out
+    assert '"publicKey": "UFVC"' in out and '"serialEnabled": true' in out
+
+
+def _radio_info(monkeypatch, capsys, body):
+    """Radio Info against a real child process that prints ``body``."""
+    from handlers import radio_menu
+    h = radio_menu.RadioMenuHandler()
+    h.set_context(make_handler_context())
+    h.ctx.wait_for_enter = lambda *a, **k: None
+    monkeypatch.setattr(radio_menu, "clear_screen", lambda: None)
+    h._radio_run([sys.executable, "-c", body], "Radio Info", redact=True)
+    return capsys.readouterr().out
+
+
+def test_radio_info_hides_secrets_and_keeps_the_rest(monkeypatch, capsys):
+    out = _radio_info(monkeypatch, capsys,
+                      """print('Owner: me\\n"password": "hunter2",\\n"privateKey": "UFJJVg=="')""")
+    assert "Owner: me" in out
+    assert "hunter2" not in out and "UFJJVg" not in out
+
+
+def test_radio_info_withholds_output_from_a_command_that_died(monkeypatch, capsys):
+    out = _radio_info(monkeypatch, capsys,
+                      """import os; os.write(1, b'"password": "hunt'); os._exit(1)""")
+    assert "hunt" not in out and "withheld" in out
+
+
+def test_every_info_screen_is_redacted():
+    src = (TUI / "handlers" / "radio_menu.py").read_text()
+    calls = [ln for ln in src.splitlines() if "_radio_run(" in ln and "--info" in ln]
+    assert calls and all("redact=True" in ln for ln in calls), calls
+
+
+def test_a_failed_test_message_never_shows_the_mqtt_password():
+    from handlers import test_gateway_rx as rx
+    cls = next(c for c in vars(rx).values()
+               if isinstance(c, type) and "_publish_probe" in vars(c))
+    cfg = MagicMock()
+    cfg.mqtt_bridge.password, cfg.mqtt_bridge.username = "hunter2", "u"
+    cfg.mqtt_bridge.broker, cfg.mqtt_bridge.port = "localhost", 1883
+    with patch.object(rx.subprocess, "run",
+                      return_value=MagicMock(returncode=1, stderr="bad -P hunter2\n")):
+        ok, err = cls._publish_probe(cfg, "t", "p")
+    assert not ok and "hunter2" not in err and "<password>" in err

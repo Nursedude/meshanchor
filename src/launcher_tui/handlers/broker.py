@@ -18,6 +18,7 @@ from typing import Optional
 from backend import blank_secret
 from handler_protocol import BaseHandler
 from utils.safe_import import safe_import
+from utils.secret_scrub import scrub_secret
 
 logger = logging.getLogger(__name__)
 
@@ -898,7 +899,7 @@ class BrokerHandler(BaseHandler):
                 self.ctx.dialog.msgbox(
                     "Connection Failed",
                     f"Could not connect to {active.host}:{active.port}\n\n"
-                    f"Error: {result.stderr.strip()}\n\n"
+                    f"Error: {scrub_secret(result.stderr, active.password).strip()}\n\n"
                     "Check:\n"
                     "  1. Mosquitto is running\n"
                     "  2. Credentials are correct\n"

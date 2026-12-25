@@ -27,6 +27,7 @@ from pathlib import Path
 
 from handler_protocol import BaseHandler
 from utils.paths import MeshAnchorPaths, get_real_user_home
+from utils.secret_scrub import scrub_secret
 from utils.service_check import check_service, check_rns_shared_instance
 
 logger = logging.getLogger(__name__)
@@ -229,7 +230,7 @@ class TestGatewayRxHandler(BaseHandler):
         except subprocess.TimeoutExpired:
             return False, "mosquitto_pub timed out after 10s"
         if result.returncode != 0:
-            return False, (result.stderr or "").strip()
+            return False, scrub_secret(result.stderr, config.mqtt_bridge.password).strip()
         return True, ""
 
     @staticmethod
