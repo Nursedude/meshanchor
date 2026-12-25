@@ -135,10 +135,12 @@ ma_repair_installed_units() {
 # Hand the operator what a root-run MeshAnchor service left in their home, so
 # the same service can run as them. Root does this inside folders the operator
 # controls, so a link must never aim it elsewhere: enter the folder first, then
-# check where we really are (a linked ~/.config is refused), and work from
-# inside (-execdir). Only root-owned entries, never a symlink.
+# check where we really are, and work from inside (-execdir). Only root-owned
+# entries, never a symlink. A folder reached through a link (data moved to
+# another disk) is left to a human, unless root owns nothing in it.
+#   ma_claim_operator_data <user> [check]    check: report, change nothing
 ma_claim_operator_data() {
-    local user="$1" home real group d rc=0
+    local user="$1" mode="${2:-}" home real group d rc=0
     _ma_valid_login "$user" || return 1
     home="$(getent passwd "$user" | cut -d: -f6)"
     group="$(id -gn "$user" 2>/dev/null)"
@@ -149,9 +151,11 @@ ma_claim_operator_data() {
         (
             cd "$home/$d" || exit 1
             if [[ "$(pwd -P)" != "$real/$d" ]]; then
-                echo "unit_render: $home/$d is reached through a link ($(pwd -P)); ownership not changed" >&2
+                [[ -n "$(find . -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -print -quit)" ]] || exit 0
+                echo "unit_render: $home/$d is reached through a link, and root owns files in $(pwd -P). If that is your MeshAnchor data: sudo systemctl stop meshanchor-map meshanchor-daemon; sudo chown -R $user:$group '$(pwd -P)'; run this again; then start both services" >&2
                 exit 1
             fi
+            [[ "$mode" != check ]] || exit 0
             find . -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -execdir chown -h "$user:$group" {} +
         ) || rc=1
     done
@@ -233,6 +237,9 @@ ma_drop_root_units() {
     group="$(id -gn "$user")" || return 2
     ma_grant_dialout "$user" || {
         echo "unit_render: could not add $user to dialout; units still root" >&2; return 2; }
+    # Asked before anything stops, so a refusal costs no restart.
+    ma_claim_operator_data "$user" check || {
+        echo "unit_render: units still root" >&2; return 2; }
     # Every named unit that runs is stopped, not only the root ones: they
     # share the folders whose owner changes.
     for unit in "$@"; do

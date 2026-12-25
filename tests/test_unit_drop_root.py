@@ -221,6 +221,22 @@ def test_a_dropped_session_does_not_leave_the_services_down(box, sig):
     assert box.active() == [DAEMON, MAP] and _user(box, MAP) == [ME]
 
 
+def test_linked_data_is_refused_before_anything_stops_and_says_the_way_out(box):
+    """Review r2: refused only after the stop, so every update bounced both."""
+    box.write(MAP), box.write(DAEMON), box.up(MAP, DAEMON)
+    _claim_shim(box, "exit 0\n")
+    home, ssd = box.units.parent / "home", box.units.parent / "ssd"
+    (home / ".config" / "meshanchor").rename(ssd)
+    (home / ".config" / "meshanchor").symlink_to(ssd)
+    r = box.run(MA_CLAIM_FROM=ME)
+    assert r.returncode == 2 and "chown -R" in r.stderr and str(ssd) in r.stderr
+    assert not any(c.startswith(("stop", "start")) for c in box.calls()), box.calls()
+    assert _user(box, MAP) == ["root"] and box.active() == [DAEMON, MAP]
+    # the way out: once root owns nothing in there, the link is no obstacle
+    assert box.run(MA_CLAIM_FROM="nobody").returncode == 0
+    assert _user(box, MAP) == [ME]
+
+
 def test_a_killed_run_is_picked_up_by_the_next_one(box):
     box.write(MAP), box.write(DAEMON), box.up(MAP)
     _claim_shim(box, 'kill -KILL "$(cat "$SHIM_STATE/pid")"\n')

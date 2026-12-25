@@ -1,0 +1,27 @@
+name: Root unit upgrade drill
+
+# SEC-3: a real systemd upgrades a box whose map and daemon run as root.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/lib/unit_render.sh
+      - scripts/meshanchor-map.service
+      - scripts/meshanchor-daemon.service
+      - scripts/ci/root_unit_upgrade_drill.sh
+      - .github/workflows/root_unit_upgrade.yml
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    name: Upgrade root units
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0        # the drill reads the old root units from history
+      - run: bash scripts/ci/root_unit_upgrade_drill.sh
