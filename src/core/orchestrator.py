@@ -1317,15 +1317,7 @@ class ServiceOrchestrator:
                 if config.install_command:
                     try:
                         cmd = config.install_command
-
-                        # Raw `pip3 install` bypasses the ONE hardened invoker
-                        # and simply FAILS on a PEP 668 box (externally-managed
-                        # environment) with a message this loop only logs. Route
-                        # pip through utils.pip_install, which handles PEP 668,
-                        # ensures pip exists, checks the return code, and can
-                        # verify the import in the consumer's interpreter.
-                        # (feedback_version_env_rigor; the guard that should
-                        # have caught this was dormant until 2026-08-05.)
+                        # Raw pip fails on a PEP 668 box: use the ONE hardened invoker.
                         if cmd and cmd[0] in ('pip', 'pip3'):
                             from utils.pip_install import pip_install
                             packages = [a for a in cmd[2:] if not a.startswith('-')]
@@ -1333,6 +1325,14 @@ class ServiceOrchestrator:
                             if not pip_result.ok:
                                 logger.error(
                                     f"Failed to install {name}: {pip_result.detail}")
+                                success = False
+                            continue
+
+                        from core.apt_command import is_apt_install_command, run_apt_install_command
+                        if is_apt_install_command(cmd):
+                            apt_ok, apt_out = run_apt_install_command(cmd)
+                            if not apt_ok:
+                                logger.error(f"Failed to install {name}: {apt_out[-500:]}")
                                 success = False
                             continue
 

@@ -363,14 +363,14 @@ class RadioMenuHandler(BaseHandler):
 
         try:
             if not shutil.which('pipx'):
-                print("Installing pipx...\n")
-                result = subprocess.run(
-                    ['apt-get', 'install', '-y', 'pipx'],
-                    timeout=60
-                )
-                if result.returncode != 0:
-                    print("\nFailed to install pipx.")
-                    print("Try manually: sudo apt install pipx")
+                # Was a private 60 s timeout, short enough to kill apt
+                # mid-install and leave its lock held.
+                from utils.apt_packages import apt_install
+                print("Installing pipx (this can take a few minutes)...\n")
+                ok, out = apt_install('pipx')
+                if not ok:
+                    print("\nFailed to install pipx:")
+                    print(out[-1500:])
                     self.ctx.wait_for_enter()
                     return
 

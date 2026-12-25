@@ -96,7 +96,7 @@ def test_ensure_pip_recovers_via_apt_as_root():
         r = ensure_pip("python3")
     assert r.ok
     assert "apt" in r.detail.lower()
-    assert rec.ran("apt-get install -y python3-pip")
+    assert rec.ran("apt-get install -y") and rec.ran("python3-pip")
 
 
 def test_ensure_pip_fails_loud_with_actionable_detail():

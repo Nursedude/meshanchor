@@ -778,13 +778,22 @@ class ServiceMenuHandler(BaseHandler):
                     )
 
                 self.ctx.dialog.infobox("Installing", "Updating package list...")
-                subprocess.run(['apt-get', 'update'], timeout=120, check=False)
+                # The repository was just added, so its index must be loaded;
+                # a failure is SAID and the install still tried.
+                up = subprocess.run(['apt-get', 'update'], timeout=120, check=False,
+                                    capture_output=True, text=True)
+                update_note = ""
+                if up.returncode != 0:
+                    update_note = ("\n\napt-get update reported a problem first:\n"
+                                   f"{(up.stderr or up.stdout or '')[-300:]}")
 
                 self.ctx.dialog.infobox("Installing", "Installing meshtasticd...")
-                result = subprocess.run(['apt-get', 'install', '-y', 'meshtasticd'], timeout=300, capture_output=True, text=True)
+                from utils.apt_packages import apt_install
+                ok, out = apt_install('meshtasticd')
 
-                if result.returncode != 0:
-                    self.ctx.dialog.msgbox("Error", f"Failed to install meshtasticd:\n{result.stderr[:500]}")
+                if not ok:
+                    self.ctx.dialog.msgbox(
+                        "Error", f"Failed to install meshtasticd:\n{out[-500:]}{update_note}")
                     return
 
             result = subprocess.run(['which', 'meshtasticd'], capture_output=True, text=True, timeout=5)
@@ -1326,17 +1335,14 @@ WantedBy=multi-user.target
         print("=== Installing Mosquitto MQTT Broker ===\n")
 
         try:
-            print("Updating package list...")
-            subprocess.run(['apt-get', 'update'], timeout=120)
+            from utils.apt_packages import apt_install
+            print("Installing mosquitto and mosquitto-clients "
+                  "(this can take a few minutes)...")
+            ok, out = apt_install('mosquitto', 'mosquitto-clients')
 
-            print("\nInstalling mosquitto and mosquitto-clients...")
-            result = subprocess.run(
-                ['apt-get', 'install', '-y', 'mosquitto', 'mosquitto-clients'],
-                timeout=300
-            )
-
-            if result.returncode != 0:
-                print("\n\033[0;31mError:\033[0m Installation failed.")
+            if not ok:
+                print("\n\033[0;31mError:\033[0m Installation failed:")
+                print(out[-1500:])
                 self.ctx.wait_for_enter()
                 return False
 

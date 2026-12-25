@@ -737,32 +737,27 @@ class BrokerHandler(BaseHandler):
         if not self.ctx.dialog.yesno(
             "Install Mosquitto",
             "Install mosquitto MQTT broker?\n\n"
-            "This will run:\n  apt install -y mosquitto mosquitto-clients"
+            "This will run:\n  apt-get install -y mosquitto mosquitto-clients\n"
+            "(an existing mosquitto config file is kept)"
         ):
             return
 
-        self.ctx.dialog.infobox("Installing", "Installing mosquitto...")
+        self.ctx.dialog.infobox("Installing",
+                                "Installing mosquitto (this can take a few minutes)...")
 
-        try:
-            result = subprocess.run(
-                ["apt", "install", "-y", "mosquitto", "mosquitto-clients"],
-                capture_output=True, text=True, timeout=120
+        from utils.apt_packages import apt_install
+        ok, out = apt_install("mosquitto", "mosquitto-clients")
+        if ok:
+            self.ctx.dialog.msgbox(
+                "Installed",
+                "Mosquitto installed successfully.\n\n"
+                "Use 'Setup Private Broker' to configure it."
             )
-            if result.returncode == 0:
-                self.ctx.dialog.msgbox(
-                    "Installed",
-                    "Mosquitto installed successfully.\n\n"
-                    "Use 'Setup Private Broker' to configure it."
-                )
-            else:
-                self.ctx.dialog.msgbox(
-                    "Install Failed",
-                    f"apt install failed:\n{result.stderr[:500]}"
-                )
-        except subprocess.TimeoutExpired:
-            self.ctx.dialog.msgbox("Timeout", "Installation timed out.")
-        except Exception as e:
-            self.ctx.dialog.msgbox("Error", f"Installation failed:\n{e}")
+        else:
+            self.ctx.dialog.msgbox(
+                "Install Failed",
+                f"apt-get install failed:\n{out[-500:]}"
+            )
 
     def _install_broker_config(self, profile):
         """Install mosquitto config for a profile."""

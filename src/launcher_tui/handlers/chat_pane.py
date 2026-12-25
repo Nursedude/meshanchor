@@ -38,6 +38,7 @@ from handlers._chat_pane_service_ops import (
     _wrapper_dest,
 )
 from handlers._user_unit_journal import show_user_unit_journal
+from utils.apt_packages import apt_install
 from utils.paths import get_real_user_home, get_real_username
 
 logger = logging.getLogger(__name__)
@@ -247,7 +248,7 @@ class ChatPaneHandler(ChatPaneServiceOpsMixin, BaseHandler):
                 "tmux is required for the chat pane and is not installed.\n\n"
                 "Run: sudo apt-get install -y tmux\n\nProceed?",
             ):
-                ok, out = self._apt_install("tmux")
+                ok, out = apt_install("tmux")
                 if not ok:
                     self.ctx.dialog.msgbox(
                         "tmux install failed",
@@ -430,25 +431,3 @@ class ChatPaneHandler(ChatPaneServiceOpsMixin, BaseHandler):
     def _view_logs(self) -> None:
         show_user_unit_journal(
             self, "meshcore-chat", "ChatPane journal (newest first)")
-
-    # ------------------------------------------------------------------
-    # apt-install helper (mirrors NomadNet handler pattern)
-    # ------------------------------------------------------------------
-
-    def _apt_install(self, package: str, timeout: int = 180) -> Tuple[bool, str]:
-        import os as _os
-        argv = (
-            ["apt-get", "install", "-y", package]
-            if _os.geteuid() == 0
-            else ["sudo", "apt-get", "install", "-y", package]
-        )
-        try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=timeout,
-            )
-            out = (proc.stdout or "") + (proc.stderr or "")
-            return proc.returncode == 0, out.strip()
-        except subprocess.TimeoutExpired:
-            return False, f"apt-get install -y {package} timed out"
-        except (subprocess.SubprocessError, OSError, FileNotFoundError) as e:
-            return False, f"apt-get install failed: {e}"

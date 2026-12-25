@@ -525,7 +525,8 @@ class NomadNetTmuxServiceOpsMixin:
                 "is not installed.\n\n"
                 "Run: sudo apt-get install -y tmux\n\nProceed?",
             ):
-                ok, out = self._apt_install_nn("tmux")
+                from utils.apt_packages import apt_install
+                ok, out = apt_install("tmux")
                 if not ok:
                     self.ctx.dialog.msgbox(
                         "tmux install failed",
@@ -626,20 +627,3 @@ class NomadNetTmuxServiceOpsMixin:
             )
         except (subprocess.SubprocessError, OSError) as e:
             self.ctx.dialog.msgbox("Linger FAILED", str(e))
-
-    def _apt_install_nn(self, package: str, timeout: int = 180) -> Tuple[bool, str]:
-        argv = (
-            ["apt-get", "install", "-y", package]
-            if os.geteuid() == 0
-            else ["sudo", "apt-get", "install", "-y", package]
-        )
-        try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=timeout,
-            )
-            out = (proc.stdout or "") + (proc.stderr or "")
-            return proc.returncode == 0, out.strip()
-        except subprocess.TimeoutExpired:
-            return False, f"apt-get install -y {package} timed out"
-        except (subprocess.SubprocessError, OSError, FileNotFoundError) as e:
-            return False, f"apt-get install failed: {e}"
