@@ -306,7 +306,8 @@ class RadioMenuHandler(BaseHandler):
         print("(Ctrl+C to abort)\n")
         try:
             if redact:
-                result = subprocess.run(cmd, timeout=30, capture_output=True, text=True)
+                result = subprocess.run(cmd, timeout=30, capture_output=True,
+                                        text=True, errors="replace")
                 # stdout only from a CLEAN exit: a child that dies mid-output
                 # leaves cut-off text no redactor is safe on (MF 31016d35)
                 if result.returncode == 0:

@@ -366,3 +366,52 @@ def test_a_failed_test_message_never_shows_the_mqtt_password():
                       return_value=MagicMock(returncode=1, stderr="bad -P hunter2\n")):
         ok, err = cls._publish_probe(cfg, "t", "p")
     assert not ok and "hunter2" not in err and "<password>" in err
+
+
+def test_a_node_name_cannot_open_a_later_password():
+    """Review 12-24: a node NAMED 'password':' paired with an apostrophe in a
+    real password, and the rest of that password was printed."""
+    doc = ('"longName": "\'password\':\'",\n"wifiPsk": "rock\'n\'ROLLwifi",\n'
+           '"password": "don\'tTELLmqtt",\n"privateKey": "UFJJVg=="')
+    out = redact_password_lines(doc)
+    for leak in ("ROLLwifi", "TELLmqtt", "UFJJVg"):
+        assert leak not in out, out
+
+
+INFO = ('Nodes in mesh: {"!1": {"longName": "x"}}\n'
+        'Preferences: {"wifiPsk": "wifisecret9", "privateKey": "UFJJVg=="}\n'
+        'Channels:\n  Index 0: PRIMARY psk=default { "name": "Home" }\n'
+        '  Index 1: SECONDARY psk=secret { "name": "Ops" }\n')
+
+
+@pytest.mark.parametrize("ok,raw,message,want", [
+    (True, INFO, "", "Ops"),
+    (True, INFO.replace("Index 1", "Index 2"), "", "disabled"),
+    (False, INFO[:80], "Command failed: " + INFO[:80].strip(), "withheld"),
+    (False, "", "Command failed: no radio", "no radio"),
+])
+def test_view_channel_shows_that_channel_and_no_secret(ok, raw, message, want):
+    from commands import meshtastic as mesh_cmd
+    from handlers.channel_config import ChannelConfigHandler
+    h = ChannelConfigHandler()
+    h.set_context(make_handler_context())
+    h.ctx.dialog = MagicMock()
+    with patch.object(mesh_cmd, "get_channel_info",
+                      return_value=MagicMock(success=ok, raw=raw, message=message)):
+        h._view_single_channel(1)
+    shown = h.ctx.dialog.msgbox.call_args[0][1]
+    assert want in shown and "wifisecret" not in shown and "UFJJVg" not in shown
+    assert "Home" not in shown
+
+
+def test_radio_info_that_hangs_shows_no_partial_output(capsys):
+    from handlers import radio_menu
+    h = radio_menu.RadioMenuHandler()
+    h.set_context(make_handler_context())
+    h.ctx.wait_for_enter = lambda *a, **k: None
+    boom = subprocess.TimeoutExpired(["x"], 30, output=b'"password": "hunt', stderr=b"slow \xff radio")
+    with patch.object(radio_menu, "clear_screen"), \
+            patch.object(radio_menu.subprocess, "run", side_effect=boom):
+        h._radio_run(["x"], "Radio Info", redact=True)
+    out = capsys.readouterr().out
+    assert "hunt" not in out and "withheld" in out and "slow" in out
