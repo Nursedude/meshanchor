@@ -86,7 +86,8 @@ must_go_back() {  # drop-in body, what the refusal must say
     sudo rm -r "$ETC/$MAP.d"
 }
 echo "== 1a. a map that cannot start as the operator: both go back to root"
-must_go_back 'ExecStartPre=/usr/bin/test -w /etc' "$MAP did not stay up"
+# "did not stay up" or "keeps restarting": both are right for this one
+must_go_back 'ExecStartPre=/usr/bin/test -w /etc' "NOT converted — $MAP"
 echo "== 1b. a map that starts, dies after 8 s and starts again"
 must_go_back "RestartSec=1
 ExecStartPost=/bin/sh -c '[ -w /etc ] || (sleep 8; kill -KILL \$MAINPID) &'" "keeps restarting"
