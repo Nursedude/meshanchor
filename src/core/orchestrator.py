@@ -427,8 +427,8 @@ class ServiceOrchestrator:
         when it finds no CH341 / HAT+ EEPROM — and its pins would be dropped
         (PortduinoGlue.cpp reads pins only for an explicit module).
 
-        If Module: is missing, infers the correct value from the
-        RADIO_TEMPLATES metadata or falls back to sx1262 (most common).
+        If Module: is missing, infers the value from the filename or falls
+        back to sx1262 (most common).
         """
         try:
             content = deployed_path.read_text()
@@ -444,28 +444,16 @@ class ServiceOrchestrator:
         if re.search(r'^\s+Module:\s*\S', content, re.MULTILINE):
             return
 
-        # Determine correct Module value from RADIO_TEMPLATES chip metadata
-        stem = deployed_path.stem
-        module_value = None
-        try:
-            from core.meshtasticd_config import RADIO_TEMPLATES
-            chip = RADIO_TEMPLATES.get(stem, {}).get("chip")
-            if chip:
-                module_value = chip
-        except ImportError:
-            pass
-
-        if not module_value:
-            # Filename heuristics
-            lower = stem.lower()
-            if 'sx1276' in lower or 'rfm9' in lower or 'rfm95' in lower:
-                # meshtasticd's name for SX127x/RFM9x; `sx1276` is not one it
-                # knows (PortduinoGlue.h loraModules) — it was injected here.
-                module_value = 'RF95'
-            elif 'sx1268' in lower or '400m' in lower:
-                module_value = 'sx1268'
-            else:
-                module_value = 'sx1262'
+        # Determine the Module value from the filename
+        lower = deployed_path.stem.lower()
+        if 'sx1276' in lower or 'rfm9' in lower or 'rfm95' in lower:
+            # meshtasticd's name for SX127x/RFM9x; `sx1276` is not one it
+            # knows (PortduinoGlue.h loraModules) — it was injected here.
+            module_value = 'RF95'
+        elif 'sx1268' in lower or '400m' in lower:
+            module_value = 'sx1268'
+        else:
+            module_value = 'sx1262'
 
         # Inject Module: line after Lora: header
         patched = re.sub(
@@ -750,7 +738,16 @@ class ServiceOrchestrator:
             f"real binary found at {binary_path}"
         )
 
-        # Regenerate from template (same logic as install_noc.sh)
+        # The package's own unit (it does not run as root) wins when present.
+        from utils import meshtasticd_setup
+        if (config.systemd_name == 'meshtasticd'
+                and meshtasticd_setup.package_unit_present()):
+            ok, msg = meshtasticd_setup.settle_unit()
+            if not ok:
+                logger.error(f"Failed to fix placeholder service: {msg}")
+            return ok
+
+        # No package unit (a self-built binary): regenerate from template
         template_path = (
             Path(__file__).resolve().parent.parent.parent
             / 'templates' / 'systemd' / 'meshtasticd-native.service'

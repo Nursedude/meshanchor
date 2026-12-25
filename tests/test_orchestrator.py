@@ -295,6 +295,7 @@ class TestFixStalePlaceholder:
 
         with patch('subprocess.run', side_effect=mock_run), \
              patch('core.orchestrator._sudo_write', return_value=(True, 'ok')) as mock_write, \
+             patch('utils.meshtasticd_setup.package_unit_present', return_value=False), \
              patch('core.orchestrator._sudo_cmd', side_effect=lambda c: c), \
              patch('pathlib.Path.exists', return_value=False), \
              patch('pathlib.Path.read_text', return_value=''):
@@ -379,6 +380,7 @@ class TestFixStalePlaceholder:
 
         with patch('subprocess.run', side_effect=mock_run), \
              patch('core.orchestrator._sudo_write', return_value=(True, 'ok')) as mock_write, \
+             patch('utils.meshtasticd_setup.package_unit_present', return_value=False), \
              patch('core.orchestrator._sudo_cmd', side_effect=lambda c: c), \
              patch('pathlib.Path.exists', return_value=True), \
              patch('pathlib.Path.read_text', return_value=template_content):

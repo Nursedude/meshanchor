@@ -212,21 +212,6 @@ class FirstRunHandler(BaseHandler):
 
         return True
 
-    # -- Template structure ------------------------------------------------
-
-    def _ensure_template_structure(self):
-        """Ensure /etc/meshtasticd directory structure and templates exist."""
-        try:
-            from core.meshtasticd_config import MeshtasticdConfig
-            config_mgr = MeshtasticdConfig()
-            config_mgr.ensure_structure()
-        except PermissionError:
-            logger.debug("Cannot auto-create templates (no root), using existing")
-        except ImportError:
-            logger.warning("core.meshtasticd_config not available, skipping template setup")
-        except (OSError, ValueError) as e:
-            logger.warning("Template auto-creation failed: %s", e)
-
     # -- First-run state ---------------------------------------------------
 
     def _check_first_run(self) -> bool:
@@ -392,8 +377,6 @@ class FirstRunHandler(BaseHandler):
                     "SPI HATs are typically used with Raspberry Pi."
                 )
                 return
-
-        self._ensure_template_structure()
 
         config_d = Path('/etc/meshtasticd/config.d')
         available_d = Path('/etc/meshtasticd/available.d')
@@ -562,7 +545,6 @@ class FirstRunHandler(BaseHandler):
             self._explain_usb_node(device_name, tty)
             return 'node'
 
-        self._ensure_template_structure()
         config_d = Path('/etc/meshtasticd/config.d')
         available_d = Path('/etc/meshtasticd/available.d')
         usb_templates, _ = self._classify_templates(available_d)

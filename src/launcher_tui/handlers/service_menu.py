@@ -691,9 +691,16 @@ class ServiceMenuHandler(BaseHandler):
                 )
 
             if needs_config:
-                from core.meshtasticd_config import MeshtasticdConfig
-                MeshtasticdConfig().ensure_structure()
-                self.ctx.dialog.infobox("Fixing", "Created minimal config.yaml")
+                from utils.meshtasticd_setup import ensure_main_config
+                ok, msg = ensure_main_config()
+                # Without the daemon there is no /etc/meshtasticd yet: the
+                # install offered below brings its config.yaml.
+                if ok:
+                    self.ctx.dialog.infobox("Fixing", "Created config.yaml")
+                elif has_native:
+                    self.ctx.dialog.msgbox(
+                        "Fix failed", f"config.yaml was not created:\n{msg}")
+                    return
 
             if not has_native:
                 if self.ctx.dialog.yesno(
@@ -796,53 +803,42 @@ class ServiceMenuHandler(BaseHandler):
                         "Error", f"Failed to install meshtasticd:\n{out[-500:]}{update_note}")
                     return
 
-            result = subprocess.run(['which', 'meshtasticd'], capture_output=True, text=True, timeout=5)
-            meshtasticd_bin = result.stdout.strip() if result.returncode == 0 else '/usr/bin/meshtasticd'
+            # The package ships config.yaml, available.d/ and its own unit
+            # (it runs as the meshtasticd user): fill gaps, replace nothing.
+            from utils.meshtasticd_setup import ensure_main_config, settle_unit
+            problems = []
+            ok, msg = ensure_main_config()
+            if not ok:
+                problems.append(msg)
 
-            config_dir = Path('/etc/meshtasticd')
-            config_yaml = config_dir / 'config.yaml'
-            from core.meshtasticd_config import MeshtasticdConfig
-            MeshtasticdConfig().ensure_structure()
-            if config_yaml.exists():
-                self.ctx.dialog.infobox("Installing", "Config structure ready")
-
-            usb_config = config_dir / 'config.d' / 'usb-serial.yaml'
+            usb_config = Path('/etc/meshtasticd/config.d/usb-serial.yaml')
             if usb_config.exists():
                 usb_config.unlink()
                 self.ctx.dialog.infobox("Installing", "Removed incorrect USB config")
 
-            service_content = f"""[Unit]
-Description=Meshtastic Daemon (Native SPI)
-Documentation=https://meshtastic.org
-After=network.target
+            ok, unit_msg = settle_unit()
+            if ok:
+                ok, msg = enable_service('meshtasticd', start=True)
+                if not ok:
+                    problems.append(msg)
+            else:
+                problems.append(unit_msg)
 
-[Service]
-Type=simple
-User=root
-WorkingDirectory=/etc/meshtasticd
-ExecStart={meshtasticd_bin} -c /etc/meshtasticd/config.yaml
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-"""
-            Path('/etc/systemd/system/meshtasticd.service').write_text(service_content)
-
-            success, msg = enable_service('meshtasticd', start=True)
-            if not success:
-                self.ctx.dialog.msgbox("Warning", f"Service setup issue: {msg}")
-
-            self.ctx.dialog.msgbox(
-                "Success",
-                "Native meshtasticd installed!\n\n"
-                "NEXT STEP: Select your HAT config:\n"
-                "  meshtasticd → Device Templates\n\n"
-                "Or manually:\n"
+            next_step = (
+                "NEXT STEP: Select your HAT config. Until you do,\n"
+                "meshtasticd stops again unless it finds a radio itself.\n"
                 "  ls /etc/meshtasticd/available.d/\n"
                 "  sudo cp /etc/meshtasticd/available.d/<your-hat>.yaml \\\n"
                 "         /etc/meshtasticd/config.d/\n"
                 "  sudo systemctl restart meshtasticd"
+            )
+            self.ctx.report_action(
+                not problems,
+                "Success",
+                f"Native meshtasticd installed ({unit_msg}).\n\n" + next_step,
+                "Installed — Setup NOT Finished",
+                "The meshtasticd package is installed, but its setup did not "
+                "finish:\n" + "\n".join(problems) + "\n\n" + next_step,
             )
 
         except Exception as e:

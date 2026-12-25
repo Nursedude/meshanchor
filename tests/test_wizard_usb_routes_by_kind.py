@@ -75,7 +75,6 @@ def _run(tmp_path, scan, menu=(), yesno=()):
     with patch.object(first_run, "Path", side_effect=redirect), \
          patch.object(first_run, "apply_config_and_restart",
                       side_effect=lambda u: (restarts.append(u), (True, "ok"))[1]), \
-         patch.object(first_run.FirstRunHandler, "_ensure_template_structure", lambda self: None), \
          patch.object(first_run, "DeviceScanner") as ds:
         ds.return_value.scan_all.return_value = scan
         h._wizard_step_usb_config()
