@@ -958,8 +958,8 @@ class MeshAnchorLauncher:
 
     def _system_menu(self):
         """System - Hardware, logs, Linux tools."""
-        _ORDERING = ["hardware", "logs", "network", "discover", "diagnose", "daemon",
-                      "review", "status", "shell", "reboot"]
+        _ORDERING = ["hardware", "logs", "network", "discover", "diagnose",
+                      "security_check", "daemon", "review", "status", "shell", "reboot"]
         while True:
             # Legacy items — removed automatically as handlers take over their tags
             legacy = [

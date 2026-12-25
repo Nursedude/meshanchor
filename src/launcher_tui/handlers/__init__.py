@@ -147,6 +147,7 @@ def get_all_handlers() -> List[Type]:
     from handlers.ai_tools import AIToolsHandler
     from handlers.auto_review import AutoReviewHandler
     from handlers.db_audit import DBAuditHandler
+    from handlers.security_check import SecurityCheckHandler
     from handlers.system_tools import SystemToolsHandler
     from handlers.nomadnet import NomadNetHandler
     from handlers.first_run import FirstRunHandler
@@ -154,6 +155,7 @@ def get_all_handlers() -> List[Type]:
         AIToolsHandler,
         AutoReviewHandler,
         DBAuditHandler,
+        SecurityCheckHandler,
         SystemToolsHandler,
         NomadNetHandler,
         FirstRunHandler,
