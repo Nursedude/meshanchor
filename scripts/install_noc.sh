@@ -1566,15 +1566,15 @@ ln -sfn /opt/meshanchor/scripts/meshanchor-launcher.sh /usr/local/bin/meshanchor
 ln -sfn /opt/meshanchor/scripts/meshanchor-launcher.sh /usr/local/bin/meshanchor-web
 ln -sfn /opt/meshanchor/scripts/meshanchor-launcher.sh /usr/local/bin/meshanchor-map
 
-# An older install ran the map and the daemon as root (SEC-3): convert before
+# An older install ran these services as root (SEC-3): convert before
 # the new units land, or they start over files root owns.
 if [[ -f "$INSTALL_DIR/scripts/lib/unit_render.sh" ]]; then
     # shellcheck source=lib/unit_render.sh
     . "$INSTALL_DIR/scripts/lib/unit_render.sh"
     _ma_rc=0
-    ma_drop_root_units /etc/systemd/system meshanchor-map.service meshanchor-daemon.service || _ma_rc=$?
+    ma_drop_root_units /etc/systemd/system "${MA_OPERATOR_UNITS[@]}" || _ma_rc=$?
     if [[ $_ma_rc -eq 2 ]]; then
-        echo -e "  ${RED}✗ the installed map/daemon still run as root (reason above); fix it and re-run${NC}"
+        echo -e "  ${RED}✗ an installed MeshAnchor service still runs as root (reason above); fix it and re-run${NC}"
         exit 1
     fi
 fi

@@ -16,7 +16,11 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-User=root
+# The operator, never root (SEC-3): it reads the map's local pages and
+# writes one database in the operator's home. An installed root unit is converted by
+# ma_drop_root_units (scripts/lib/unit_render.sh).
+User=__MESHANCHOR_USER__
+Group=__MESHANCHOR_GROUP__
 WorkingDirectory=/opt/meshanchor/src
 
 # Use venv if available, fall back to system Python — mirrors
@@ -43,10 +47,9 @@ Restart=always
 RestartSec=10
 
 # Environment
-# SUDO_USER closes deploy drift #6 — User=root + no SUDO_USER causes
-# get_real_user_home() to return /root, which on meshanchor-server
-# would steer fleet_history.db away from the canonical
-# __MESHANCHOR_HOME__/.local/share/meshanchor/ path the dashboard reads.
+# SUDO_USER names the operator for the next render (ma_resolve_unit_user reads
+# it back) and for get_real_user_home(): fleet_history.db stays in
+# __MESHANCHOR_HOME__/.local/share/meshanchor/, where the dashboard reads it.
 Environment=SUDO_USER=__MESHANCHOR_USER__
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
@@ -58,11 +61,11 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=meshanchor-fleet-collector
 
-# Security hardening (relaxed; matches meshanchor-map.service since
-# both write to __MESHANCHOR_HOME__/.local/share/meshanchor/).
-ProtectSystem=false
+# /usr, /boot and /etc are read-only here; the operator's home stays writable
+# (the database is in __MESHANCHOR_HOME__/.local/share/meshanchor/).
+ProtectSystem=full
 PrivateTmp=false
-NoNewPrivileges=false
+NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target

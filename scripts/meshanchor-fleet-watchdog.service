@@ -16,7 +16,12 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-User=root
+# The operator, never root (SEC-3): it reads the operator's files, asks
+# systemctl for states, writes one database in their home and can post to ntfy.
+# An installed root unit is converted by
+# ma_drop_root_units (scripts/lib/unit_render.sh).
+User=__MESHANCHOR_USER__
+Group=__MESHANCHOR_GROUP__
 WorkingDirectory=/opt/meshanchor/src
 
 # Use venv if available, fall back to system Python.
@@ -55,9 +60,9 @@ SyslogIdentifier=meshanchor-fleet-watchdog
 
 # Security hardening — same posture as the collector. Both processes
 # read/write the same DB under __MESHANCHOR_HOME__/.local/share/meshanchor/.
-ProtectSystem=false
+ProtectSystem=full
 PrivateTmp=false
-NoNewPrivileges=false
+NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target

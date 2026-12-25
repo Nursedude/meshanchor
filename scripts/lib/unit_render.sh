@@ -22,6 +22,14 @@
 # installer handles (meshcore-radio, fleet-collector, fleet-watchdog):
 #   sudo bash scripts/lib/unit_render.sh scripts/<unit>.service [dest-dir]
 
+# The system services that run as the operator, never root (SEC-3). ONE list:
+# update.sh, install_noc.sh and deploy_noc.sh all convert exactly these. They
+# share folders, so they convert together. NOT here: meshanchor.service (the
+# orchestrator) starts and stops rnsd/meshtasticd and writes under /etc.
+# shellcheck disable=SC2034  # used by the scripts that source this file
+MA_OPERATOR_UNITS=(meshanchor-map.service meshanchor-daemon.service
+                   meshanchor-fleet-collector.service meshanchor-fleet-watchdog.service)
+
 _ma_valid_login() {
     # shadow useradd's charset; getent is the existence check. Excludes the
     # sed-unsafe set (| & \ whitespace).
@@ -152,7 +160,7 @@ ma_claim_operator_data() {
             cd "$home/$d" || exit 1
             if [[ "$(pwd -P)" != "$real/$d" ]]; then
                 [[ -n "$(find . -xdev -user "${MA_CLAIM_FROM:-root}" ! -type l -print -quit)" ]] || exit 0
-                echo "unit_render: $home/$d is reached through a link, and root owns files in $(pwd -P). If that is your MeshAnchor data: sudo systemctl stop meshanchor-map meshanchor-daemon; sudo chown -R $user:$group $(printf '%q' "$(pwd -P)"); run this again; then start both services" >&2
+                echo "unit_render: $home/$d is reached through a link, and root owns files in $(pwd -P). If that is your MeshAnchor data: sudo systemctl stop meshanchor-map meshanchor-daemon meshanchor-fleet-collector meshanchor-fleet-watchdog; sudo chown -R $user:$group $(printf '%q' "$(pwd -P)"); run this again; then start the ones you use" >&2
                 exit 1
             fi
             [[ "$mode" != check ]] || exit 0
@@ -186,10 +194,15 @@ _ma_unit_user() {
 
 # Start units, forgetting earlier starts first: the map allows 3 in 60 s, so a
 # map that died quickly could have its ROLLBACK start refused (review r3).
+# ONLY the units named: the fleet units say Wants=meshanchor-map and the map
+# says Wants=meshtasticd, so a plain start would also start one somebody had
+# stopped on purpose, and an upgrade must never change WHICH services run.
+# (Ignoring the order is safe: this runs on a booted box, and each of these
+# services copes with another one coming up later.)
 _ma_start_units() {
     [[ $# -gt 0 ]] || return 0
     systemctl reset-failed "$@" 2>/dev/null || true
-    systemctl start "$@"
+    systemctl start --job-mode=ignore-dependencies "$@"
 }
 
 # The services are up again: drop the record, give the caller its traps back.
@@ -229,7 +242,8 @@ ma_drop_root_units() {
         done
         systemctl daemon-reload
         while IFS= read -r unit; do
-            [[ -n "$unit" ]] && _ma_start_units "$unit"
+            [[ -z "$unit" ]] || _ma_start_units "$unit" \
+                || echo "unit_render: $unit is DOWN and was running before the cut-off; start it: sudo systemctl start $unit" >&2
         done < "$record"
         rm -f "$record"
     fi

@@ -1,6 +1,6 @@
 name: Root unit upgrade drill
 
-# SEC-3: a real systemd upgrades a box whose map and daemon run as root.
+# SEC-3: a real systemd upgrades a box whose services run as root.
 on:
   workflow_dispatch:
   push:
@@ -9,6 +9,8 @@ on:
       - scripts/lib/unit_render.sh
       - scripts/meshanchor-map.service
       - scripts/meshanchor-daemon.service
+      - scripts/meshanchor-fleet-collector.service
+      - scripts/meshanchor-fleet-watchdog.service
       - scripts/ci/root_unit_upgrade_drill.sh
       - .github/workflows/root_unit_upgrade.yml
 

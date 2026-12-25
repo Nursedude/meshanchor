@@ -32,6 +32,13 @@ sudo bash /opt/meshanchor/scripts/lib/unit_render.sh \
 sudo bash /opt/meshanchor/scripts/lib/unit_render.sh \
   /opt/meshanchor/scripts/meshanchor-fleet-watchdog.service
 
+#    Both run as you, not as root. `sudo bash scripts/update.sh` converts an
+#    older install that still runs them as root, keeping your --base-url. It
+#    changes only the user; run step 2 again to also get the shipped limits
+#    (read-only /usr and /etc, no new privileges), then set --base-url again,
+#    and after step 3 restart both:
+#    sudo systemctl restart meshanchor-fleet-collector meshanchor-fleet-watchdog
+
 # 3. Reload systemd so it sees the new units
 sudo systemctl daemon-reload
 

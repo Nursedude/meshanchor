@@ -254,13 +254,13 @@ SVC_UPDATED=false
 _MA_REFRESH_UNITS=(meshanchor-daemon.service meshanchor.service)
 # shellcheck source=lib/unit_render.sh
 . "$INSTALL_DIR/scripts/lib/unit_render.sh"
-# BEFORE any refresh (SEC-3). Not converted (rc 2) means the daemon's refresh
-# is skipped too: the new unit runs as the operator, over files root still owns.
+# BEFORE any refresh (SEC-3). A daemon that is still root afterwards (rc 2) is
+# not refreshed either: the new unit runs as the operator, over files root owns.
 _ma_rc=0
-ma_drop_root_units /etc/systemd/system meshanchor-map.service meshanchor-daemon.service || _ma_rc=$?
+ma_drop_root_units /etc/systemd/system "${MA_OPERATOR_UNITS[@]}" || _ma_rc=$?
 if [[ $_ma_rc -eq 0 ]]; then
     SVC_UPDATED=true
-elif [[ $_ma_rc -eq 2 ]]; then
+elif [[ $_ma_rc -eq 2 && "$(_ma_unit_user /etc/systemd/system/meshanchor-daemon.service)" == root ]]; then
     _MA_REFRESH_UNITS=(meshanchor.service)
 fi
 if ma_refresh_installed_units "$INSTALL_DIR/scripts" /etc/systemd/system "${_MA_REFRESH_UNITS[@]}"; then
