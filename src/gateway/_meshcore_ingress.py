@@ -4,13 +4,15 @@ meshcore_handler.py, which sits at the MF025 1,500-line cap)."""
 import logging
 import time
 
+import gateway.bridge_trace as bridge_trace
+
 logger = logging.getLogger("gateway.meshcore_handler")
 
 # One WARNING per window for a full handler->bridge queue; DEBUG after.
 INGRESS_FULL_WARN_WINDOW_S = 300.0
 
 
-def note_ingress_queue_full(handler, path: str) -> None:
+def note_ingress_queue_full(handler, path: str, msg=None) -> None:
     """A MeshCore message lost before the bridge saw it (queue full): it is a
     message — counted (total + per path), WARNING once per window, never a
     per-message flood (MA sibling of MF ff94052a). ``path``: event | poll."""
@@ -20,6 +22,9 @@ def note_ingress_queue_full(handler, path: str) -> None:
             handler.stats.get("meshcore_ingress_dropped_queue_full", 0) + 1)
         handler.stats[key] = handler.stats.get(key, 0) + 1
         total = handler.stats["meshcore_ingress_dropped_queue_full"]
+    if msg is not None:
+        with bridge_trace.message(msg, "meshcore"):
+            bridge_trace.mark("failed", "bridge", reason="bridge queue full")
     warn_ingress_full(handler, f"message dropped ({path} path; {total} so far)")
 
 

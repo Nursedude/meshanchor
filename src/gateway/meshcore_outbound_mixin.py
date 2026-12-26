@@ -22,6 +22,7 @@ import logging
 from queue import Empty, Full
 from typing import Any, Dict, List, Optional
 
+import gateway.bridge_trace as bridge_trace
 from utils.boundary_timing import timed_boundary
 from utils.tx_guard import TransmitBlocked
 
@@ -40,7 +41,8 @@ logger = logging.getLogger("gateway.meshcore_handler")
 
 
 def _record_tx(state: str, msg_id: Optional[str], reason: Optional[str] = None,
-               note: str = "", source: Optional[str] = None) -> None:
+               note: str = "", source: Optional[str] = None,
+               recipient: str = "") -> None:
     """MeshCore egress → delivery_counters (2026-09-23): the primary radio's
     sends never reached the Delivery screen, so a busy leg read as silence.
     Lazy import — the module-level form deadlocked threaded startup
@@ -53,7 +55,7 @@ def _record_tx(state: str, msg_id: Optional[str], reason: Optional[str] = None,
         dc.record(dc.DeliveryState(state), msg_id or synth_id("meshcore"),
                   protocol="meshcore", source=source,
                   drop_reason=dc.DropReason(reason) if reason else None,
-                  note=note[:80])
+                  note=note[:80], recipient=recipient)
     except Exception as e:
         logger.warning(f"MeshCore delivery record failed ({state}): {e}")
 
@@ -98,12 +100,13 @@ def validate_queue_row(row: Dict) -> Optional[str]:
 
 
 def _companion_refused(err: str, msg_id: Optional[str], what: str,
-                       source: Optional[str] = None) -> bool:
+                       source: Optional[str] = None,
+                       recipient: str = "") -> bool:
     """meshcore_py never raises on a failed send: the ERROR Event IS the
     failure (review 2026-09-23 — it was being recorded as SENT)."""
     logger.warning(f"MeshCore {what} refused by the companion: {err}")
     _record_tx("dropped", msg_id, "non_retriable_error", f"companion {err}",
-               source=source)
+               source=source, recipient=recipient)
     return False
 
 class MeshCoreOutboundMixin:
@@ -115,8 +118,14 @@ class MeshCoreOutboundMixin:
             msg = self._send_queue.get_nowait()
         except Empty:
             return
+        carrier = msg if isinstance(msg, dict) else getattr(msg, 'metadata', None)
+        with bridge_trace.resume(carrier):
+            await self._air_outbound(msg)
 
+    async def _air_outbound(self, msg: Any) -> None:
+        """Send one message off the send queue, under its own trace."""
         try:
+            dest = None
             channel = 0
             reply_ctx = None
             msg_id = None
@@ -164,7 +173,8 @@ class MeshCoreOutboundMixin:
                         # Same drop_reason as the queue's two gates (#5).
                         self._note_no_slot_refusal(msg_id, raw_channel)
                         _record_tx("dropped", msg_id, "unsendable",
-                                   "queue row: no explicit slot", source=source)
+                                   "queue row: no explicit slot", source=source,
+                                   recipient=bridge_trace.BROADCAST)
                         return
                 else:
                     channel = self._resolve_channel(
@@ -201,11 +211,15 @@ class MeshCoreOutboundMixin:
                 self.stats['tx_blocked'] += 1
             logger.warning(
                 f"MeshCore outbound refused by tx_guard — dropped: {e}")
+            bridge_trace.mark(
+                "lost", "meshcore", source=source, reason="refused by the transmit guard",
+                recipient=bridge_trace.CONTACT if dest else bridge_trace.BROADCAST)
         except Exception as e:
             logger.error(f"Error processing outbound MeshCore message: {e}")
             # It must not vanish from the Delivery record (review 2026-09-23).
             _record_tx("dropped", msg_id, "non_retriable_error", f"outbound: {e}",
-                       source=source)
+                       source=source, recipient=(
+                           bridge_trace.CONTACT if dest else bridge_trace.BROADCAST))
 
     async def _send_message(
         self,
@@ -238,10 +252,12 @@ class MeshCoreOutboundMixin:
         Returns:
             True if sent successfully.
         """
+        rcpt = bridge_trace.CONTACT if destination else bridge_trace.BROADCAST
+
         def _rec(*a, **k):   # BIC-2: every outcome on this send's leg
             if queued and a and a[0] == "sent":
                 return       # the persistent queue already recorded SENT
-            _record_tx(*a, source=source, **k)
+            _record_tx(*a, source=source, recipient=rcpt, **k)
 
         if not self._meshcore or not self._connected:
             _rec("dropped", msg_id, "non_retriable_error", "not connected")
@@ -335,8 +351,13 @@ class MeshCoreOutboundMixin:
                                 device=companion_device_refusal(send_evt),
                                 word=companion_reason_word(send_evt))
                             return _companion_refused(err, msg_id, f"DM {destination!r}",
-                                              source=source)
+                                              source=source, recipient=rcpt)
                         if reply_ctx is not None:
+                            if isinstance(reply_ctx, dict):   # its receipt's home
+                                reply_ctx = {
+                                    **reply_ctx, "trace_event": msg_id,
+                                    bridge_trace.TRACE_KEY:
+                                        bridge_trace.for_event(source)}
                             self._register_dm_ack_watch(
                                 send_evt, destination, reply_ctx)
                         else:
@@ -395,7 +416,7 @@ class MeshCoreOutboundMixin:
                     err = companion_error(chan_evt)
                     if err is not None:
                         return _companion_refused(err, msg_id, f"ch{channel}",
-                                              source=source)
+                                              source=source, recipient=rcpt)
                 elif hasattr(self._meshcore, 'send_channel_txt_msg'):
                     # Simulator: not egress, so never a delivery record (review A F5).
                     with timed_boundary("meshcore.send_chan_msg",
@@ -521,8 +542,15 @@ class MeshCoreOutboundMixin:
                 msg.metadata['dm_reply_ctx'] = dict(reply_ctx)
             if source:
                 msg.metadata['leg_source'] = source
+            trace = bridge_trace.for_event(source)
+            if trace:
+                msg.metadata[bridge_trace.TRACE_KEY] = trace
             self._send_queue.put_nowait(msg)
             queued = True
+            bridge_trace.mark(
+                "queued", "meshcore", source=source, event_id=msg.id,
+                recipient=(bridge_trace.CONTACT if destination
+                           else bridge_trace.BROADCAST))
             # Record outbound for TUI parity — operators need to see what
             # they sent alongside what came in.
             self.record_chat_message(

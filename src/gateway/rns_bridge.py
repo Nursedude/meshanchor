@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Optional, Callable, Dict, Any
 from dataclasses import dataclass
 
+import gateway.bridge_trace as bridge_trace
 from .config import GatewayConfig
 from .node_tracker import UnifiedNodeTracker, UnifiedNode, get_node_tracker
 from .reconnect import ReconnectStrategy
@@ -870,14 +871,17 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                 # Process Meshtastic → RNS queue
                 try:
                     msg = self._mesh_to_rns_queue.get(timeout=0.1)
-                    self._dispatch_mesh_dequeued(msg)
+                    with bridge_trace.message(msg, self._leg_source(msg), "rns"):
+                        self._dispatch_mesh_dequeued(msg)
                 except Empty:
                     pass
 
                 # Process RNS → Meshtastic queue
                 try:
                     msg = self._rns_to_mesh_queue.get(timeout=0.1)
-                    self._dispatch_rns_dequeued(msg)
+                    with bridge_trace.message(msg, self._leg_source(msg),
+                                              "meshtastic"):
+                        self._dispatch_rns_dequeued(msg)
                 except Empty:
                     pass
 
@@ -887,18 +891,19 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                 # Process MeshCore → Bridge queue (route to Meshtastic and/or RNS)
                 try:
                     msg = self._meshcore_to_bridge_queue.get_nowait()
-                    self._process_meshcore_to_bridge(msg)
+                    self._dispatch_meshcore_dequeued(msg)
                 except Empty:
                     pass
 
                 # Process Bridge → MeshCore queue (messages from other networks)
                 try:
                     msg = self._bridge_to_meshcore_queue.get_nowait()
-                    mc_state = self.health.get_subsystem_state("meshcore")
-                    if mc_state in (SubsystemState.DISCONNECTED, SubsystemState.DISABLED):
-                        self._bridge_to_meshcore_down(msg)
-                    else:
-                        self._process_bridge_to_meshcore(msg)
+                    with bridge_trace.message(msg, self._leg_source(msg)):
+                        mc_state = self.health.get_subsystem_state("meshcore")
+                        if mc_state in (SubsystemState.DISCONNECTED, SubsystemState.DISABLED):
+                            self._bridge_to_meshcore_down(msg)
+                        else:
+                            self._process_bridge_to_meshcore(msg)
                 except Empty:
                     pass
 
@@ -915,6 +920,15 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
             except Exception as e:
                 logger.error(f"Bridge loop error: {e}")
                 self._stop_event.wait(1)
+
+    def _dispatch_meshcore_dequeued(self, msg) -> None:
+        """One message off the MeshCore→bridge queue. A reply notice is the
+        gateway's own words to one requester, not a bridged message: no entry."""
+        if 'dm_reply_notice' in (getattr(msg, 'metadata', None) or {}):
+            self._process_meshcore_to_bridge(msg)
+            return
+        with bridge_trace.message(msg, "meshcore"):
+            self._process_meshcore_to_bridge(msg)
 
     def _dispatch_mesh_dequeued(self, msg) -> None:
         """One message off the Mesh→RNS queue: the RNS leg, then the
@@ -956,6 +970,8 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                 "Bridge →MC (replay): refusing a PRIVATE "
                 "message while MeshCore is down — replay "
                 "would send it on a channel; not queued")
+            bridge_trace.mark("not_sent", "meshcore",
+                              reason="private, and MeshCore is down")
             self.health.record_message_failed(
                 "mesh_to_meshcore", requeued=False,
             )
@@ -978,6 +994,9 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                 msg, "meshcore",
                 channel_override=target_channel,
             )
+            if not requeued:
+                bridge_trace.mark("failed", "meshcore", bridge_trace.BROADCAST,
+                                  "MeshCore down, not queued")
             if requeued:
                 self.health.record_message_queued_degraded()
                 logger.debug(
@@ -997,6 +1016,8 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         An "@!node" message is private to one Meshtastic node: refused
         before EVERY leg and the retry queue (node_address_refusal.py)."""
         if self._refuse_node_address(msg):
+            bridge_trace.mark("failed", "meshtastic", reason=(
+                "private, and this gateway has no private way to that receiver"))
             return
         if self._consumed_by_dm_leg(msg):
             with self._stats_lock:
@@ -1004,6 +1025,8 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
                     self.stats.get('rns_to_mesh_dm_consumed', 0) + 1)
             logger.debug("RNS→Mesh: @-request left to the MeshCore DM leg "
                          "(not bridged as chatter)")
+            bridge_trace.mark("not_sent", "meshtastic",
+                              reason="written to one MeshCore contact")
         # ONE predicate for every Meshtastic gate. This used to
         # read the subsystem state directly, which is DISABLED by
         # design on a radio-less gateway — so this branch ran on
@@ -1016,6 +1039,9 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
             if requeued:
                 self.health.record_message_queued_degraded()
                 logger.debug("RNS→Mesh: Meshtastic subsystem down, message queued")
+            else:
+                bridge_trace.mark("failed", "meshtastic", bridge_trace.BROADCAST,
+                                  "radio down or off, not queued")
         else:
             self._process_rns_to_mesh(msg)
         # Also route RNS → MeshCore if handler active

@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+import gateway.bridge_trace as bridge_trace
 from .base_handler import (chunk_for_mesh, get_rf_tx_registry, is_already_bridged,
                            is_rns_to_mesh_echo, strip_unverified_mark)
 
@@ -46,6 +47,7 @@ class MessageTransformMixin:
             logger.info(
                 "Mesh→RNS echo suppressed — already bridge-tagged "
                 "(from %s): %r", msg.source_id or "?", str(msg.content)[:48])
+            bridge_trace.mark("not_sent", "rns", reason="already bridged once")
             return
 
         # Every message ends in exactly ONE of delivered / dropped (see
@@ -87,6 +89,8 @@ class MessageTransformMixin:
                     f"Mesh→RNS: refusing DM from {msg.source_id} to "
                     f"{msg.destination_id} — no single RNS recipient; a DM is "
                     f"never fanned to the default list (F14)")
+                bridge_trace.mark("failed", "rns",
+                                  reason="private DM with no single RNS recipient")
                 self.health.record_message_failed("mesh_to_rns", requeued=False)
                 return
 
@@ -97,6 +101,10 @@ class MessageTransformMixin:
                     except ValueError:
                         logger.warning(f"Invalid default_lxmf_destination hex: {hex_str!r}")
 
+            if not destinations:
+                bridge_trace.mark("failed", "rns",
+                                  reason="no RNS destination configured")
+            bridge_trace.plan("rns", [d.hex() for d in destinations])
             sent_count = 0
             failed_legs = []
             for dest_hash in destinations:
@@ -216,6 +224,8 @@ class MessageTransformMixin:
                     "(from %s): %r",
                     msg.source_id[:8] if msg.source_id else "?",
                     str(msg.content)[:48])
+                bridge_trace.mark("not_sent", "meshtastic",
+                                  reason="already bridged once")
                 return
 
             # an unverified LXMF source is a CLAIM: tag it [RNS:?xxxx]
@@ -242,6 +252,8 @@ class MessageTransformMixin:
                 logger.info(
                     f"Bridge RNS→Mesh suppressed (dual-path dedup — already "
                     f"on RF via mesh_bridge): {msg.content[:50]}...")
+                bridge_trace.mark("not_sent", "meshtastic", bridge_trace.BROADCAST,
+                                  "already on the radio by the other path")
                 return
 
             # The [RNS:xxxx] prefix rides EVERY chunk (prefix= reserves its
@@ -268,6 +280,7 @@ class MessageTransformMixin:
                         'message': chunk,
                         'channel': self.config.meshtastic.channel,
                         'source_id': msg.source_id,
+                        'destination': None,
                     }
                     if self._persistent_queue.enqueue(
                         payload=payload,
@@ -315,6 +328,8 @@ class MessageTransformMixin:
                 requeued = self._requeue_failed_chunks(
                     failed_chunks or chunks, "meshtastic",
                     source=self._leg_source(msg))
+                if not chunks:
+                    bridge_trace.mark("not_sent", "meshtastic", reason="empty message")
                 self.health.record_message_failed("rns_to_mesh", requeued=requeued)
 
         except Exception as e:
@@ -322,5 +337,7 @@ class MessageTransformMixin:
             with self._stats_lock:
                 self.stats['errors'] += 1
             self.health.record_error("meshtastic", e)
-            self._requeue_failed_message(msg, "meshtastic")
+            if not self._requeue_failed_message(msg, "meshtastic"):
+                bridge_trace.mark("failed", "meshtastic", bridge_trace.BROADCAST,
+                                  "internal error, not queued")
             self.health.record_message_failed("rns_to_mesh", requeued=True)

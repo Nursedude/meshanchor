@@ -20,6 +20,7 @@ from datetime import datetime
 from queue import Full
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+import gateway.bridge_trace as bridge_trace
 from .base_handler import (
     BaseMessageHandler, dual_path_dedup_enabled, dual_path_dedup_window_s,
     get_rf_tx_registry,
@@ -291,7 +292,8 @@ class MeshtasticHandler(BaseMessageHandler):
         self._interface = None
         self._connected = False
 
-    def _record_direct_sent(self, result, source: Optional[str]) -> None:
+    def _record_direct_sent(self, result, source: Optional[str],
+                            destination=None) -> None:
         """SENT for a successful direct send, on the leg ``source>meshtastic``
         (BIC-2 slice 2b, MeshForge twin f5c6a26d). Before it a direct send
         from this handler was counted nowhere. The id is the packet id when
@@ -308,7 +310,8 @@ class MeshtasticHandler(BaseMessageHandler):
                        and pkt > 0)
             dc.record(dc.DeliveryState.SENT,
                       msg_id=f"mesh-{pkt:08x}" if has_pkt else synth_id("mesh"),
-                      protocol="meshtastic", source=source)
+                      protocol="meshtastic", source=source,
+                      recipient=bridge_trace.mesh_recipient(destination))
         except Exception as e:
             logger.debug(f"delivery counter SENT not recorded: {e}")
             with self._stats_lock:
@@ -366,13 +369,13 @@ class MeshtasticHandler(BaseMessageHandler):
                 if not destination:
                     get_rf_tx_registry().register(message)
                 if record_sent:
-                    self._record_direct_sent(result, source)
+                    self._record_direct_sent(result, source, destination)
                 return True
             else:
                 # Fallback to CLI
                 ok = self._send_via_cli(message, destination, channel)
                 if ok and record_sent:   # no packet id on this path
-                    self._record_direct_sent(None, source)
+                    self._record_direct_sent(None, source, destination)
                 return ok
         except Exception as e:
             logger.error(f"Failed to send to Meshtastic: {e}")
@@ -562,6 +565,8 @@ class MeshtasticHandler(BaseMessageHandler):
                     self._message_queue.put_nowait(msg)
                 except Full:
                     logger.warning("Mesh→RNS queue full, dropping message")
+                    with bridge_trace.message(msg, "meshtastic"):
+                        bridge_trace.mark("failed", "bridge", reason="bridge queue full")
                     with self._stats_lock:
                         self.stats['errors'] += 1
                         # A message lost before any attempt: count both halves

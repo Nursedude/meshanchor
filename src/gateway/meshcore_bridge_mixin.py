@@ -17,6 +17,7 @@ from queue import Full
 from typing import Optional
 
 from .base_handler import is_already_bridged
+import gateway.bridge_trace as bridge_trace
 from .bridge_health import SubsystemState, MessageOrigin
 from .dm_notice_router import DmNoticeRouterMixin, requester_relay
 from .meshcore_dm_reply import (
@@ -32,6 +33,8 @@ logger = logging.getLogger(__name__)
 # One WARNING per window for a fan-out loss; DEBUG after (twin of
 # _meshcore_ingress.INGRESS_FULL_WARN_WINDOW_S).
 FANOUT_WARN_WINDOW_S = 300.0
+
+_NOT_RADIO = "came over the internet; MeshCore carries radio traffic only"
 
 # MeshCore-origin bridge markers. Content carrying any of these (possibly
 # nested after a wire prefix) originated on MeshCore and must never be
@@ -195,6 +198,17 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                 "Caller must pass channel= explicitly."
             )
             return False
+        ok = self._hand_to_meshcore(message, destination, channel, reply_ctx,
+                                    source)
+        if not ok:   # it left no delivery event: say so on the trace
+            bridge_trace.mark("failed", "meshcore", source=source,
+                              recipient=(bridge_trace.CONTACT if destination
+                                         else bridge_trace.BROADCAST),
+                              reason="the MeshCore radio did not take it")
+        return ok
+
+    def _hand_to_meshcore(self, message, destination, channel, reply_ctx,
+                          source) -> bool:
         if reply_ctx is not None:
             # reply_ctx passed only when set. ⚠️ MeshCoreSupervisorHandler's
             # send_text has NO reply_ctx, so on a supervisor box this raises
@@ -268,6 +282,15 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             # This test used to be spelled out here AND (differently, and
             # wrongly) in rns_bridge's RNS→Mesh worker. Both now derive it
             # from one predicate so a third consumer cannot drift a third way.
+            dest_list = self.config.rns.get_lxmf_destinations()
+            dests = []
+            for hex_str in dest_list:
+                try:
+                    dests.append(bytes.fromhex(hex_str))
+                except ValueError:
+                    logger.warning(f"Invalid default_lxmf_destination hex: {hex_str!r}")
+            bridge_trace.plan("meshtastic", [bridge_trace.BROADCAST])
+            bridge_trace.plan("rns", [d.hex() for d in dests])
             if self.meshtastic_path_available():
                 if self.send_to_meshtastic(bridged_content,
                                            channel=self.config.meshtastic.channel,
@@ -282,6 +305,13 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                     with self._stats_lock:
                         self.stats['errors'] += 1
                     self.health.record_message_failed("meshcore_to_mesh", requeued=False)
+            elif (self.health.get_subsystem_state("meshtastic")
+                    == SubsystemState.DISABLED):
+                bridge_trace.mark("not_sent", "meshtastic", bridge_trace.BROADCAST,
+                                  "no Meshtastic radio is set up here")
+            else:
+                bridge_trace.mark("failed", "meshtastic", bridge_trace.BROADCAST,
+                                  "radio down, not queued")
 
             # Route to RNS — fan the MeshCore broadcast out to EACH configured
             # default_lxmf_destination. LXMF is point-to-point (no native broadcast),
@@ -296,7 +326,6 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             # not an off switch. No configured destination is a deliberate
             # MeshCore-only setup: counted, said once at INFO, not a drop.
             rns_state = self.health.get_subsystem_state("rns")
-            dest_list = self.config.rns.get_lxmf_destinations()
             if not dest_list and getattr(self.config, 'load_error', None):
                 # Defaults after a FAILED gateway.json load: the destinations
                 # are unknown, not absent — never "not configured" (review R2).
@@ -316,12 +345,6 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                 self._mc2r_drop("rns_down", "RNS is not connected")
             else:
                 self._mc2r_attempted()
-                dests = []
-                for hex_str in dest_list:
-                    try:
-                        dests.append(bytes.fromhex(hex_str))
-                    except ValueError:
-                        logger.warning(f"Invalid default_lxmf_destination hex: {hex_str!r}")
                 sent_count = sum(1 for dh in dests
                                  if self.send_to_rns(bridged_content, dh,
                                                      source="meshcore"))
@@ -361,6 +384,7 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                 self.stats.get('meshcore_to_rns_attempted', 0) + 1)
 
     def _mc2r_not_configured(self) -> None:
+        bridge_trace.mark("not_sent", "rns", reason="no RNS destination configured")
         with self._stats_lock:
             self.stats['meshcore_to_rns_not_configured'] = (
                 self.stats.get('meshcore_to_rns_not_configured', 0) + 1)
@@ -375,6 +399,10 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
         WARNING the first time per reason per window, DEBUG after; the health
         monitor's own failed counter is told too (one fact, two consumers)."""
         self._mc2r_in_flight = False
+        # "unreachable": each send said so itself. "error": a send may have
+        # worked, so a receiver with no verdict reads unknown (the plan).
+        if reason not in ("unreachable", "error"):
+            bridge_trace.mark("failed", "rns", reason=detail)
         key = f'meshcore_to_rns_dropped_{reason}'
         with self._stats_lock:
             self.stats['meshcore_to_rns_dropped'] = (
@@ -423,17 +451,23 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             return
         if getattr(msg, 'via_internet', False) or \
                 getattr(msg, 'origin', None) == MessageOrigin.MQTT:
-            return   # _process_bridge_to_meshcore's filter, applied early
+            # _process_bridge_to_meshcore's filter, applied early
+            bridge_trace.mark("not_sent", "meshcore", reason=_NOT_RADIO)
+            return
         if getattr(msg, "source_network", None) == "meshtastic" and \
                 is_already_bridged(getattr(msg, "content", None)):
             self._fanout_count('meshcore_fanout_echo_suppressed')
             logger.debug("→MeshCore: bridge-tagged Meshtastic line not fanned "
                          "out (already bridged): %r", str(msg.content)[:48])
+            bridge_trace.mark("not_sent", "meshcore", reason="already bridged once")
             return
+        # Before the hand-off: a copy lost past here must not just vanish.
+        bridge_trace.plan("meshcore", [""])
         try:
             self._bridge_to_meshcore_queue.put_nowait(msg)
         except Full:
             total = self._fanout_count('meshcore_fanout_dropped_queue_full')
+            bridge_trace.mark("failed", "meshcore", reason="bridge queue full")
             self._fanout_warn('queue_full', f"→MeshCore queue full — message dropped "
                               f"({total} so far)")
             # 1d (review r1 #1): a consumed @-request leaves its row
@@ -497,9 +531,11 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             # Check internet origin filter — MeshCore is pure radio
             if hasattr(msg, 'via_internet') and msg.via_internet:
                 logger.debug("Dropping internet-origin message destined for MeshCore")
+                bridge_trace.mark("not_sent", "meshcore", reason=_NOT_RADIO)
                 return
             if hasattr(msg, 'origin') and msg.origin == MessageOrigin.MQTT:
                 logger.debug("Dropping MQTT-origin message destined for MeshCore")
+                bridge_trace.mark("not_sent", "meshcore", reason=_NOT_RADIO)
                 return
 
             # Extract content
@@ -537,6 +573,7 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                     "(split-horizon echo guard): %r",
                     net_prefix, (content or "")[:60],
                 )
+                bridge_trace.mark("not_sent", "meshcore", reason="came from MeshCore")
                 return
 
             # Directed-DM reply leg (prototype 2026-08-28; hoisted above the
@@ -560,6 +597,8 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                     if (src_net == "rns" and (getattr(msg, 'metadata', None)
                             or {}).get('source_verified') is not True):
                         self._refuse_unverified_dm(parsed, src_label, msg)
+                        bridge_trace.mark("not_sent", "meshcore",
+                                          bridge_trace.CONTACT, "sender not verified")
                         return
                     self._bridge_dm_reply(parsed, net_prefix, src_label, src_net,
                                           leg_source=self._leg_source(msg),
@@ -579,6 +618,8 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                 logger.warning(
                     "Bridge %s→MC: refusing a PRIVATE message (DM) — it would "
                     "go out on MeshCore channel; not sent", net_prefix)
+                bridge_trace.mark("not_sent", "meshcore",
+                                  reason="private, never put on a channel")
                 self.health.record_message_failed(
                     "mesh_to_meshcore" if src_net == "meshtastic" else "rns_to_meshcore",
                     requeued=False,
@@ -613,6 +654,8 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                         "source (reply-doubling guard): %r",
                         net_prefix, (content or "")[:48],
                     )
+                    bridge_trace.mark("not_sent", "meshcore",
+                                      reason="left to the re-emit bridge, not traced")
                     return
 
             prefix = f"[{net_prefix}:{src_label}] "
@@ -642,6 +685,7 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
                 logger.debug(
                     "Bridge %s→MC: lab PING/ACK kept off the channel: %r",
                     net_prefix, (content or "")[:48])
+                bridge_trace.mark("not_sent", "meshcore", reason="lab test traffic")
                 return
 
             target_channel = self._resolve_bridge_target_channel(msg)
@@ -820,6 +864,8 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             logger.debug(
                 f"Bridge {net_prefix}→MC DM @{parsed.contact_query}: duplicate "
                 f"relay copy dropped (multi-gateway fan-in)")
+            bridge_trace.mark("not_sent", "meshcore", bridge_trace.CONTACT,
+                              "same request within 60 s")
             # a DIRECT requester's repeat is not a fan-in copy: since 1d Q1
             # it has no chatter leg either, so it leaves a row (r3 N3).
             # Relayed copies stay row-less — the first copy has the row.
@@ -932,7 +978,10 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
         with self._stats_lock:
             self.stats.setdefault(key, 0)
             self.stats[key] += 1
-        if state == "invalid":
+        if state != "invalid":
+            bridge_trace.mark("not_sent", "meshcore",
+                              reason="no MeshCore channel is set for bridging")
+        else:
             cfg = getattr(getattr(self.config, 'meshcore', None),
                           'bridge_target_channel', None)
             _record_tx("dropped", getattr(msg, 'id', None), "unsendable",

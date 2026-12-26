@@ -13,6 +13,7 @@ feed, journey summaries, failure-reason queries) and its retention purge.
 """
 
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 
@@ -270,3 +271,27 @@ class MessageQueueLifecycleMixin:
             if count > 0:
                 logger.info(f"Purged {count} old lifecycle entries")
             return count
+
+    def _maybe_auto_cleanup(self) -> None:
+        """Periodically clean up old delivered/dead_letter messages.
+
+        Called during enqueue to prevent unbounded table growth.
+        Only runs once per AUTO_CLEANUP_INTERVAL.
+        """
+        now = time.time()
+        if now - self._last_auto_cleanup < self.AUTO_CLEANUP_INTERVAL:
+            return
+
+        self._last_auto_cleanup = now
+        try:
+            purged = self.purge_old(days=1)
+            stale = self.cleanup_stale()
+            lifecycle_purged = self.purge_lifecycle_history(days=7)
+            if purged > 0 or stale > 0 or lifecycle_purged > 0:
+                logger.debug(
+                    f"Auto-cleanup: purged {purged} old, "
+                    f"unstuck {stale} stale, "
+                    f"{lifecycle_purged} lifecycle entries"
+                )
+        except Exception as e:
+            logger.debug(f"Auto-cleanup error: {e}")

@@ -27,6 +27,7 @@ from gateway.message_queue_models import (
     M2R_MAX_AGE_S,
     SendDeferred,
 )
+import gateway.bridge_trace as bridge_trace
 from gateway.delivery_legs import payload_source, synth_id
 from utils.boundary_timing import call_boundary
 from utils.safe_import import safe_import
@@ -181,6 +182,19 @@ class BridgeSendMixin:
         ``?>meshtastic``); ``record_sent`` is False from a persistent-queue
         sender, whose row's SENT the queue already owns.
         """
+        ok = self._send_to_meshtastic_once(message, destination, channel,
+                                           source=source,
+                                           record_sent=record_sent)
+        if not ok:   # it left no delivery event: say so on the trace
+            bridge_trace.mark("failed", "meshtastic", source=source,
+                              recipient=bridge_trace.mesh_recipient(destination),
+                              reason="the radio refused or did not answer")
+        return ok
+
+    def _send_to_meshtastic_once(self, message: str, destination: Optional[str],
+                                 channel: int, *, source: Optional[str],
+                                 record_sent: bool) -> bool:
+        """``send_to_meshtastic``'s one attempt."""
         if self._mesh_handler:
             return self._mesh_handler.send_text(message, destination, channel,
                                                 source=source,
@@ -199,7 +213,9 @@ class BridgeSendMixin:
                     want_ack=bool(getattr(eg, 'want_ack', True)),
                 )
                 if ok and record_sent:
-                    self._record_direct_sent("meshtastic", "mesh", source)
+                    # send_text_direct takes no destination: everyone hears it
+                    self._record_direct_sent("meshtastic", "mesh", source,
+                                             recipient=bridge_trace.BROADCAST)
                 return ok
             except Exception as e:
                 logger.warning("Meshtastic remote egress failed: %s", e)
@@ -212,7 +228,8 @@ class BridgeSendMixin:
 
     def _record_direct_sent(self, protocol: str, prefix: str,
                             source: Optional[str],
-                            msg_id: Optional[str] = None) -> None:
+                            msg_id: Optional[str] = None,
+                            recipient: str = "") -> None:
         """SENT for a successful direct send on the BIC-2 leg
         ``source>protocol`` (slice 2b, MeshForge twin of slice 1's
         send_to_rns SENT + f5c6a26d). Fenced: the message is already out,
@@ -221,7 +238,7 @@ class BridgeSendMixin:
         try:
             _dc.record(_dc.DeliveryState.SENT,
                        msg_id=msg_id or synth_id(prefix),
-                       protocol=protocol, source=source)
+                       protocol=protocol, source=source, recipient=recipient)
         except Exception as e:  # noqa: BLE001
             logger.warning("delivery counter SENT not recorded: %s", e)
             with self._stats_lock:
@@ -236,6 +253,20 @@ class BridgeSendMixin:
         BIC-2 delivery leg, and the receipt's CONFIRMED / DROPPED lands on
         the same leg as the SENT. Omitted, the send counts under ``?>rns``.
         """
+        ok = self._send_to_rns_once(message, destination_hash, source=source)
+        if not ok:   # it left no delivery event: say so on the trace
+            bridge_trace.mark(
+                "failed", "rns", source=source,
+                recipient=destination_hash.hex() if destination_hash else "",
+                reason=self._rns_send_why)
+        return ok
+
+    _rns_send_why = ""   # why the last send_to_rns said no
+
+    def _send_to_rns_once(self, message: str, destination_hash: Optional[bytes],
+                          *, source: Optional[str]) -> bool:
+        """``send_to_rns``'s one attempt."""
+        self._rns_send_why = "RNS is not connected"
         if not self._connected_rns:
             logger.warning("Not connected to RNS")
             return False
@@ -256,6 +287,7 @@ class BridgeSendMixin:
                 # write-only — can_send_to/record_send_* had zero
                 # callers, so an open circuit never blocked a send and
                 # organic failures never fed the threshold-OPEN.
+                self._rns_send_why = "paused after repeated failures"
                 if not self.can_send_to(hash_short):
                     logger.warning(
                         f"Send to {hash_short} blocked: circuit open "
@@ -275,6 +307,7 @@ class BridgeSendMixin:
                         if self._stop_event.wait(0.1):
                             break
 
+                self._rns_send_why = "no path"
                 if not RNS.Transport.has_path(destination_hash):
                     logger.warning("No path to destination")
                     # Per-destination failure: feeds the threshold-based
@@ -283,6 +316,7 @@ class BridgeSendMixin:
                     self.record_send_failure(hash_short, "no path")
                     return False
 
+                self._rns_send_why = "the send raised an error"
                 dest_identity = call_boundary("rnsd.identity_recall",
                                               RNS.Identity.recall, destination_hash,
                                               target=hash_short)
@@ -294,6 +328,7 @@ class BridgeSendMixin:
                     "delivery"
                 )
             else:
+                self._rns_send_why = "no receiver given"
                 # Broadcast not directly supported in LXMF
                 logger.info(
                     "Broadcast to RNS dropped: set rns.default_lxmf_destination "
@@ -362,7 +397,8 @@ class BridgeSendMixin:
             self.record_send_success(hash_short)
             # BIC-2: the direct path's SENT. Only the queue path recorded
             # one, so a direct send's CONFIRMED had no SENT to answer.
-            self._record_direct_sent("rns", "lxmf", source, msg_id=msg_id)
+            self._record_direct_sent("rns", "lxmf", source, msg_id=msg_id,
+                                     recipient=destination_hash.hex())
             return True
 
         except Exception as e:
@@ -757,6 +793,7 @@ class BridgeSendMixin:
                 'message': content,
                 'source_id': source_id,
                 'destination_id': dest_id or "",
+                'destination': None,   # these rows go to everyone on a channel
                 'metadata': metadata,
             }
             if destination == "meshcore":
@@ -946,6 +983,7 @@ class BridgeSendMixin:
                         'message': chunk,
                         'channel': self.config.meshtastic.channel,
                         'source_id': '',
+                        'destination': None,
                     },
                     destination=target,
                     priority=MessagePriority.HIGH,

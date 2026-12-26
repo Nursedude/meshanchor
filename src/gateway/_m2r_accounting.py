@@ -41,6 +41,8 @@ import uuid
 from collections import OrderedDict
 from typing import Dict, Optional, Tuple
 
+import gateway.bridge_trace as bridge_trace
+
 logger = logging.getLogger(__name__)
 
 M2R_PENDING_CAP = 4096
@@ -174,6 +176,7 @@ class M2RAccountingMixin:
             with self._stats_lock:
                 self._m2r_bump('mesh_to_rns_attempted')
                 self._m2r_bump('mesh_to_rns_dropped')
+            bridge_trace.mark("failed", "rns", reason="RNS down, not queued")
             logger.warning("Mesh→RNS: RNS down and the message could not be "
                            "queued — dropped")
         return requeued

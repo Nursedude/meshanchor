@@ -63,6 +63,7 @@ from gateway.message_queue_ack_mixin import MessageQueueAckMixin
 from gateway.message_queue_outage_mixin import MessageQueueOutageMixin
 # The submodule form, never ``from gateway import ...`` — see
 # _LazyDeliveryCounters below (the 2026-06-06 startup deadlock).
+import gateway.bridge_trace as bridge_trace
 from gateway.delivery_legs import LEG_SOURCE_KEY, payload_source
 
 logger = logging.getLogger(__name__)
@@ -513,6 +514,7 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
             # event. A copy — the caller's dict is not ours to change; the
             # dedup hash reads named keys only, so the key never splits it.
             payload = {**payload, LEG_SOURCE_KEY: source}
+        payload = bridge_trace.stamp(payload, source)
         content_hash = self._compute_hash(payload)
 
         validate_fn = self._send_validators.get(destination)
@@ -546,6 +548,7 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
                     _dc.DeliveryState.DROPPED,
                     msg_id=f"refused-{content_hash[:8]}",
                     protocol=destination, source=source,
+                    recipient=bridge_trace.recipient_of(payload),
                     # A validator that RAISED is our bug, not the
                     # destination refusing (review of 6a21cde3, #8).
                     drop_reason=(_dc.DropReason.NON_RETRIABLE_ERROR
@@ -569,6 +572,7 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
                 msg_id=f"dedup-{content_hash[:8]}",
                 protocol=destination, source=source,
                 drop_reason=_dc.DropReason.DEDUP,
+                recipient=bridge_trace.recipient_of(payload),
             )
             return None, self.REJECT_DEDUP
 
@@ -598,6 +602,7 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
                         msg_id=f"rejected-{content_hash[:8]}",
                         protocol=destination, source=source,
                         drop_reason=_dc.DropReason.QUEUE_PRESSURE,
+                        recipient=bridge_trace.recipient_of(payload),
                         note=f"depth={depth}/{self._max_queue_size}",
                     )
                     return None, self.REJECT_QUEUE_FULL
@@ -653,6 +658,7 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
             _dc.DeliveryState.QUEUED,
             msg_id=msg_id,
             protocol=destination, source=source,
+            recipient=bridge_trace.recipient_of(payload),
         )
 
         return msg_id, None
@@ -1049,7 +1055,8 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
                     # Stamp BEFORE the call: the transport's rate limiter
                     # counts attempts, including ones that error mid-send.
                     self._last_dispatch_ts[destination] = time.monotonic()
-                    success = send_fn(dispatch_payload)
+                    with bridge_trace.resume(message.payload):
+                        success = send_fn(dispatch_payload)
 
                     if success:
                         # Point of no return: the payload is on the wire. A
@@ -1291,39 +1298,13 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
         # populations. QUEUE_SHED existed in the closed taxonomy with no
         # recording site until 2026-07-09 (frontier review Pri-2, ported).
         for (msg_id, destination), payload in zip(rows, shed_payloads):
-            _dc.record(
-                _dc.DeliveryState.DROPPED,
-                msg_id=msg_id,
-                protocol=destination,
-                source=payload_source(payload),
-                drop_reason=_dc.DropReason.QUEUE_SHED,
-            )
+            with bridge_trace.resume(payload):  # its own message, not the caller's
+                _dc.record(
+                    _dc.DeliveryState.DROPPED, msg_id=msg_id,
+                    protocol=destination, source=payload_source(payload),
+                    drop_reason=_dc.DropReason.QUEUE_SHED)
             self._fire_terminal(destination, payload, "dropped", reason="shed")
         return shed_count
-
-    def _maybe_auto_cleanup(self) -> None:
-        """Periodically clean up old delivered/dead_letter messages.
-
-        Called during enqueue to prevent unbounded table growth.
-        Only runs once per AUTO_CLEANUP_INTERVAL.
-        """
-        now = time.time()
-        if now - self._last_auto_cleanup < self.AUTO_CLEANUP_INTERVAL:
-            return
-
-        self._last_auto_cleanup = now
-        try:
-            purged = self.purge_old(days=1)
-            stale = self.cleanup_stale()
-            lifecycle_purged = self.purge_lifecycle_history(days=7)
-            if purged > 0 or stale > 0 or lifecycle_purged > 0:
-                logger.debug(
-                    f"Auto-cleanup: purged {purged} old, "
-                    f"unstuck {stale} stale, "
-                    f"{lifecycle_purged} lifecycle entries"
-                )
-        except Exception as e:
-            logger.debug(f"Auto-cleanup error: {e}")
 
     def cleanup_stale(self) -> int:
         """Recover stale in_progress messages, bounding the retry loop.
@@ -1396,14 +1377,13 @@ class PersistentMessageQueue(MessageQueueLifecycleMixin, MessageQueueOutageMixin
         for row in exhausted:
             with self._lock:
                 self._stats["failed"] += 1
-            _dc.record(
-                _dc.DeliveryState.DROPPED,
-                msg_id=row["id"],
-                protocol=row["destination"],
-                source=payload_source(row.get("payload")),
-                drop_reason=_dc.DropReason.RETRIES_EXHAUSTED,
-                note=f"stale_in_progress retry_count={row['retry_count']}",
-            )
+            with bridge_trace.resume(row.get("payload")):  # not the caller's
+                _dc.record(
+                    _dc.DeliveryState.DROPPED, msg_id=row["id"],
+                    protocol=row["destination"],
+                    source=payload_source(row.get("payload")),
+                    drop_reason=_dc.DropReason.RETRIES_EXHAUSTED,
+                    note=f"stale_in_progress retry_count={row['retry_count']}")
             self._fire_terminal(row["destination"], row.get("payload"),
                                 "dropped")
 

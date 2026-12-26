@@ -63,6 +63,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import gateway.bridge_trace as bridge_trace
 from gateway import delivery_legs
 from utils.db_helpers import connect_tuned
 from utils.delivery_labels import canonical_protocol, lane_of
@@ -177,6 +178,8 @@ class DeliveryEvent:
     # ``protocol`` it names the leg (``source>protocol``). None = the call
     # site did not say.
     source: Optional[str] = None
+    # Who the row is for (bridge_trace's words); "" = the call site did not say.
+    recipient: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         d = {
@@ -261,6 +264,10 @@ def _add_column(conn: sqlite3.Connection, table: str, col: str) -> None:
     except sqlite3.OperationalError as e:
         if "duplicate column name" not in str(e):
             raise
+
+
+def _is_benign_drop(reason: Optional[str]) -> bool:
+    return reason == DropReason.DEDUP.value
 
 
 def _leg_outcome(event: "DeliveryEvent") -> str:
@@ -486,12 +493,16 @@ class DeliveryCounters:
             # NOT EXISTS is a no-op when the table exists, so it needs ALTER).
             existing = {row[1] for row in
                         conn.execute("PRAGMA table_info(events)")}
-            if "source" not in existing:
-                _add_column(conn, "events", "source")
+            for col in ("source", "recipient", "trace_id"):
+                if col not in existing:
+                    _add_column(conn, "events", col)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_events_id ON events(id)"
             )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_events_trace "
+                         "ON events(trace_id)")
             delivery_legs.init_schema(conn)
+            bridge_trace.init_schema(conn)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -594,6 +605,7 @@ class DeliveryCounters:
         note: str = "",
         ts: Optional[float] = None,
         source: Optional[str] = None,
+        recipient: str = "",
     ) -> DeliveryEvent:
         """Record one lifecycle transition.
 
@@ -639,6 +651,7 @@ class DeliveryCounters:
             drop_reason=drop_reason,
             note=note,
             source=canonical_protocol(source) or None,
+            recipient=str(recipient or ""),
         )
 
         try:
@@ -661,6 +674,7 @@ class DeliveryCounters:
                 # readers see the recovery (Issue #74).
                 self._persist_write_error_state(0, None)
         except sqlite3.Error as e:
+            bridge_trace.note_lost()
             with self._lock:
                 self._consecutive_write_errors += 1
                 self._last_write_error_ts = time.time()
@@ -777,7 +791,8 @@ class DeliveryCounters:
             # Event row.
             conn.execute(
                 "INSERT INTO events(ts, id, state, protocol, drop_reason, "
-                "source, note) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                "source, note, recipient, trace_id) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     event.ts,
                     event.id,
@@ -786,6 +801,8 @@ class DeliveryCounters:
                     event.drop_reason.value if event.drop_reason else None,
                     event.source or "",
                     event.note,
+                    event.recipient,
+                    bridge_trace.for_event(event.source),
                 ),
             )
             outcome = _leg_outcome(event)
@@ -906,6 +923,10 @@ class DeliveryCounters:
                 ).fetchall()
                 ring_capacity = self._ring_cap
                 legs_view = delivery_legs.read(conn, time.time())
+                traces = bridge_trace.read(
+                    conn, self._ring_cap, _is_benign_drop,
+                    (_OTHER_POOL_SQL, _OTHER_POOL_ARGS),
+                    (JUDGED_TERMINAL_SQL, JUDGED_TERMINAL_ARGS))
         except sqlite3.Error as e:
             logger.warning(
                 "delivery_counters: snapshot read failed (%s) — "
@@ -916,6 +937,7 @@ class DeliveryCounters:
             terminal_rows = []
             ring_capacity = self._ring_cap
             legs_view = (None, None, None, None, None)
+            traces = None   # unobservable, never "no messages"
             snapshot_failed = True
 
         state_totals: Dict[str, int] = {s.value: 0 for s in DeliveryState}
@@ -1068,6 +1090,7 @@ class DeliveryCounters:
             "legs_partial_windows": legs_partial,
             "legs_write_errors": legs_write_errors,
             "legs_last_write_error_ts": legs_last_error_ts,
+            "traces": traces,
             "health": health,
         }
 
@@ -1148,6 +1171,8 @@ class DeliveryCounters:
                 conn.execute("DELETE FROM events")
                 conn.execute("DELETE FROM leg_buckets")
                 conn.execute("DELETE FROM leg_meta")
+                conn.execute("DELETE FROM traces")
+                conn.execute("DELETE FROM trace_marks")
                 conn.commit()
         except sqlite3.Error:
             pass
@@ -1181,11 +1206,13 @@ def record(
     drop_reason: Optional[DropReason] = None,
     note: str = "",
     source: Optional[str] = None,
+    recipient: str = "",
 ) -> DeliveryEvent:
     """Module-level convenience — bumps the singleton's counters."""
     return get_singleton().record(
         state, msg_id,
         protocol=protocol, drop_reason=drop_reason, note=note, source=source,
+        recipient=recipient,
     )
 
 

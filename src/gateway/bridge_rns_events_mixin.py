@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+import gateway.bridge_trace as bridge_trace
 from utils.paths import get_real_user_home
 
 from .base_handler import UNVERIFIED_MARK
@@ -231,6 +232,8 @@ class BridgeRnsEventsMixin:
                     self._rns_to_mesh_queue.put_nowait(msg)
                 except Full:
                     logger.warning("RNS→Mesh queue full, dropping message")
+                    with bridge_trace.message(msg, "rns"):
+                        bridge_trace.mark("failed", "bridge", reason="bridge queue full")
                     with self._stats_lock:
                         self.stats['errors'] += 1
 

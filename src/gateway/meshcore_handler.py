@@ -738,7 +738,7 @@ class MeshCoreHandler(MeshCoreRadioOpsMixin, MeshCoreDmAckMixin, MeshCoreOracleM
                         self.stats.setdefault('meshcore_rx', 0)
                         self.stats['meshcore_rx'] += 1
                 except Full:
-                    note_ingress_queue_full(self, "event")
+                    note_ingress_queue_full(self, "event", msg)
 
             if self._message_callback:
                 try:
@@ -909,7 +909,7 @@ class MeshCoreHandler(MeshCoreRadioOpsMixin, MeshCoreDmAckMixin, MeshCoreOracleM
                                 self.stats.setdefault('meshcore_rx', 0)
                                 self.stats['meshcore_rx'] += 1
                         except Full:
-                            note_ingress_queue_full(self, "poll")
+                            note_ingress_queue_full(self, "poll", msg)
 
                     if self._message_callback:
                         try:
