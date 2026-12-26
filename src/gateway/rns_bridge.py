@@ -599,6 +599,10 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         # Must happen before spawning _rns_loop background thread
         self._init_rns_main_thread()
 
+        # Before any thread: it imports delivery_counters, and importing that
+        # from several starting threads once froze the daemon (2026-06-06).
+        bridge_trace.say_tracing()
+
         # Start network threads
         if self.config.enabled:
             self._mesh_thread = threading.Thread(
@@ -862,7 +866,6 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         queue instead of being dropped. The bridge drains queued messages
         when the destination comes back up.
         """
-        bridge_trace.announce()
         loop_count = 0
         while self._running:
             try:
