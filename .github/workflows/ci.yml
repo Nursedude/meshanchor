@@ -71,7 +71,8 @@ jobs:
     # runtime, not a notch above it (MeshForge's ci.yml carries the same
     # reasoning for its 45). The HANG guard is the per-test `--timeout=30`
     # below, which names the test; this cap is only the backstop.
-    timeout-minutes: 15  # backstop; per-test --timeout=30 is the hang guard
+    # 30, not 15 (2026-12-25): the all-libraries leg also builds the RNS forks.
+    timeout-minutes: 30  # backstop; per-test --timeout=30 is the hang guard
     permissions:
       contents: read
     strategy:
