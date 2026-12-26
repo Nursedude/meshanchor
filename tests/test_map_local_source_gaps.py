@@ -300,6 +300,22 @@ def test_rnsd_running_but_not_readable_is_a_gap(c):
         assert "rns" in _gaps(c, c._collect_rns_direct)[1]
 
 
+def test_joining_rns_from_a_worker_thread_is_not_a_failed_read(c):
+    """RNS joins first and installs its signal handlers last; off the main
+    thread only that last step fails. Seen live 2026-12-26 after a restart."""
+    mod = "utils._map_collector_rns"
+    off_main = ValueError("signal only works in main thread of the main interpreter")
+    with patch(SHARED, return_value=True), patch(f"{mod}._HAS_RNS", True), \
+            patch(f"{mod}._RNS", MagicMock()) as rns, \
+            patch("utils.paths.ReticulumPaths.get_configured_instance_name", return_value="t"), \
+            patch("utils.rns_init.open_reticulum", side_effect=off_main):
+        rns.Transport.path_table = {}
+        with patch(f"{mod}._rns_is_initialized", side_effect=[False, True]):
+            assert _gaps(c, c._collect_rns_direct, rnsd=RUNS) == ([], {})
+        with patch(f"{mod}._rns_is_initialized", return_value=False):    # it did not join
+            assert "ValueError" in _gaps(c, c._collect_rns_direct, rnsd=RUNS)[1]["rns"]
+
+
 # --- public MeshCore directory ------------------------------------------------
 
 def _public(c, **http):

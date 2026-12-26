@@ -105,7 +105,15 @@ class RNSDataCollectorMixin:
                 # also fails open on a wedged rnsd (#68) and fails loud on a
                 # foreign @rns owner (#69), and handles the reinitialise /
                 # signal-in-thread cases internally — returns None on degrade.
-                if open_reticulum(str(client_config_dir), require_listener=True) is None:
+                try:
+                    joined = open_reticulum(str(client_config_dir), require_listener=True)
+                except ValueError as e:
+                    # RNS joins, then installs signal handlers, which only the
+                    # main thread may do. Joined is what matters here.
+                    if "main thread" not in str(e) or not _rns_is_initialized():
+                        raise
+                    joined = True
+                if joined is None:
                     logger.debug("RNS degraded this cycle — no shared instance")
                     self._note_rns_gap("rnsd did not let the map connect", running=True)
                     return []
