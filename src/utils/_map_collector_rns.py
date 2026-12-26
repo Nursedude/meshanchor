@@ -62,7 +62,7 @@ class RNSDataCollectorMixin:
             from utils.service_check import check_rns_shared_instance
             if not check_rns_shared_instance():
                 logger.debug("rnsd shared instance not available")
-                self._note_rns_gap("rnsd is not running")
+                self._note_rns_gap("rnsd, or another RNS host, is not running")
                 return []
         except ImportError:
             pass  # Proceed without pre-check

@@ -147,7 +147,34 @@ def test_an_answer_that_is_not_a_radio_state_is_a_gap(c, body):
 
 def test_http_500_is_a_gap(c):
     err = urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b"{}"))
-    assert "HTTP 500" in _radio(c, error=err)[1]["meshcore_radio"]
+    assert "HTTP 500" in _radio(c, error=err, meshanchor_daemon=RUNS)[1]["meshcore_radio"]
+
+
+@pytest.mark.parametrize("unit", [ABSENT, OFF])
+def test_another_program_on_8081_is_not_our_daemon(c, unit):
+    """HamClock's live port is 8081 too."""
+    for kw in ({"body": {"x": 1}}, {"error": ValueError("not JSON")},
+               {"error": urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO(b""))}):
+        assert _radio(c, meshanchor_daemon=unit, **kw) == (None, {})
+
+
+def test_an_old_read_error_does_not_outrank_a_bridge_that_is_connected(c):
+    """/radio keeps `error` until its next refresh, which may never come."""
+    stuck = {"radio": {**RADIO, "error": "Refresh failed"}}
+    _doc(c, meshcore="healthy")
+    feature, gaps = _radio(c, stuck)
+    assert gaps == {} and feature["properties"]["is_online"] is True
+    _doc(c, meshcore="healthy", age_s=600)            # an old "healthy" proves nothing
+    assert "Refresh failed" in _radio(c, stuck)[1]["meshcore_radio"]
+    _doc(c, meshcore="healthy")                       # never read: its marker IS missing
+    assert "meshcore_radio" in _radio(c, {"radio": {"source": None, "error": "Timeout"}})[1]
+
+
+def test_the_journal_says_the_daemon_is_back(c, caplog):
+    with caplog.at_level(logging.WARNING, logger="utils._map_source_gaps"):
+        _radio(c, error=REFUSED, meshanchor_daemon=RUNS)
+        _radio(c, {"radio": RADIO}, meshanchor_daemon=RUNS)
+    assert "meshanchor_daemon is read again" in caplog.text
 
 
 def test_the_reused_answer_is_no_gap(c):
@@ -184,7 +211,7 @@ def test_a_reader_whose_daemon_is_gone_is_a_gap(c, kw):
 @pytest.mark.parametrize("stats", [{"node_count": 0}, {"connected": "yes"}, "junk", None])
 def test_a_daemon_that_does_not_say_is_unknown_not_fine(c, stats):
     _doc(c, stats=stats)
-    assert "does not say" in _gaps(c, c._collect_mqtt)[1]["mqtt"]
+    assert "restart" in _gaps(c, c._collect_mqtt)[1]["mqtt"]
 
 
 def test_an_unreadable_status_file(c):
@@ -202,6 +229,16 @@ def test_nodes_already_read_are_served_with_the_gap(c):
     (c._cache_dir / "mqtt_nodes.json").write_text("{half")
     _doc(c, connected=True)
     assert "could not be read" in _gaps(c, c._collect_mqtt)[1]["mqtt"]
+
+
+def test_a_node_file_that_reads_again_is_said_to_be_read_again(c, caplog):
+    path = c._cache_dir / "mqtt_nodes.json"
+    path.write_text("{half")
+    with caplog.at_level(logging.WARNING, logger="utils._map_source_gaps"):
+        assert "mqtt" in _gaps(c, c._collect_mqtt)[1]
+        path.write_text(json.dumps({"type": "FeatureCollection", "features": []}))
+        assert _gaps(c, c._collect_mqtt)[1] == {}
+    assert "mqtt is read again" in caplog.text
 
 
 def test_the_daemon_really_exports_connected():

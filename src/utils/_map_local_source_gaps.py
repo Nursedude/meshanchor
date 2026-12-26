@@ -88,6 +88,13 @@ class MapLocalSourceGapsMixin:
         if self._daemon_expected():
             self._note_gap("meshanchor_daemon", "it did not answer")
 
+    def _note_bad_radio_answer(self, reason: str) -> None:
+        """Not a radio state. Where no daemon belongs it is another program on
+        that port (HamClock uses 8081 too), and none of our business."""
+        if self._daemon_expected():
+            self._note_read("meshanchor_daemon")
+            self._note_gap("meshcore_radio", reason)
+
     def _note_no_radio_open(self) -> None:
         """The daemon answered: no radio is open. A fault only where one belongs."""
         state, _fault = self._bridge_radio_state()
@@ -98,10 +105,13 @@ class MapLocalSourceGapsMixin:
         """True = these values are the radio's now. /radio keeps serving the
         last ones it read, so it alone cannot say the radio is still there."""
         state, fault = self._bridge_radio_state()
-        if radio.get("error"):
+        connected = state == "healthy" and not fault
+        if not radio.get("source"):
+            reason = str(radio.get("error") or "it has not been read yet")
+        elif radio.get("error") and not connected:
+            # /radio keeps an error until its next refresh; a bridge that is
+            # connected now outranks it
             reason = str(radio["error"])
-        elif not radio.get("source"):
-            reason = "it has not been read yet"
         elif state == "disconnected" and not fault:
             reason = "disconnected"
         else:
@@ -129,7 +139,7 @@ class MapLocalSourceGapsMixin:
         elif connected is False:
             self._note_gap("mqtt", "not connected to the broker")
         else:
-            self._note_gap("mqtt", "the MeshAnchor service does not say if it is connected")
+            self._note_gap("mqtt", "unknown: restart the MeshAnchor service, it does not report its broker link")
 
     # --- RNS ---------------------------------------------------------------------
 

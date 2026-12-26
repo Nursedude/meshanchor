@@ -912,22 +912,21 @@ class MapDataCollector(
             self._daemon_radio_state = None
             self._daemon_radio_state_at = now
             code = getattr(e, "code", None)   # HTTPError: the daemon did answer
-            if code is not None or isinstance(e, ValueError):
-                self._note_read("meshanchor_daemon")
             if code == 503:
+                self._note_read("meshanchor_daemon")
                 self._note_no_radio_open()
             elif code is not None:
-                self._note_gap("meshcore_radio", f"the MeshAnchor service answered HTTP {code}")
+                self._note_bad_radio_answer(f"the MeshAnchor service answered HTTP {code}")
             elif isinstance(e, ValueError):
-                self._note_gap("meshcore_radio", "the answer could not be read")
+                self._note_bad_radio_answer("the answer could not be read")
             else:
                 self._note_daemon_silent()
             return None
-        self._note_read("meshanchor_daemon")
         radio = body.get("radio") if isinstance(body, dict) else None
         if not isinstance(radio, dict):
-            self._note_gap("meshcore_radio", "the answer could not be read")
+            self._note_bad_radio_answer("the answer could not be read")
             return None
+        self._note_read("meshanchor_daemon")
         self._daemon_radio_state = radio
         self._daemon_radio_state_at = now
         return radio
@@ -999,6 +998,7 @@ class MapDataCollector(
                         and age < MQTT_CACHE_FRESH_S:
                     with open(mqtt_cache) as f:
                         data = json.load(f)
+                    self._note_read("mqtt")
                     if data.get("type") == "FeatureCollection":
                         return data.get("features", [])
         except Exception as e:
