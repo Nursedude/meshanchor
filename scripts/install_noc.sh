@@ -1239,8 +1239,10 @@ if $INSTALL_RNS; then
             || echo -e "  ${YELLOW}⚠ pipx install failed (NomadNet menu install may not work)${NC}" >&2
     fi
 
-    if ! mf_pip_install python3 $PIP_ARGS --ignore-installed -q rns 'cryptography>=50.0.1,<51' 'pyopenssl>=26.4.0'; then
-        echo -e "  ${RED}✗ RNS fork install failed (see ${MF_INSTALL_LOG:-console})${NC}" >&2
+    # The pinned RNS/LXMF forks and their crypto pins, from the one list that
+    # names them. A bare `rns` here put stock over the fork (2026-12-26).
+    if ! mf_pip_install python3 $PIP_ARGS --ignore-installed -q -r "$MF_SCRIPT_DIR/../requirements/rns.txt"; then
+        echo -e "  ${RED}✗ RNS/LXMF fork install failed (see ${MF_INSTALL_LOG:-console})${NC}" >&2
         exit 1
     fi
 
@@ -1264,14 +1266,9 @@ if $INSTALL_RNS; then
     #   resources/ - Reticulum.__init__() resource storage
     #   interfaces/ - Custom RNS interface plugins (operator-managed)
     echo "  Creating /etc/reticulum/ structure..."
-    mkdir -p /etc/reticulum/storage/ratchets
-    mkdir -p /etc/reticulum/storage/resources
-    mkdir -p /etc/reticulum/interfaces
-    chmod 755 /etc/reticulum
-    chmod 755 /etc/reticulum/storage
-    chmod 755 /etc/reticulum/storage/ratchets
-    chmod 755 /etc/reticulum/storage/resources
-    chmod 755 /etc/reticulum/interfaces
+    # shellcheck source=lib/unit_render.sh
+    . "$MF_SCRIPT_DIR/lib/unit_render.sh"
+    ma_make_rns_dirs /etc/reticulum
 
     # Deploy reticulum config — template if none exists, validate if it does
     if [[ ! -f /etc/reticulum/config ]]; then
@@ -1309,34 +1306,37 @@ if $INSTALL_RNS; then
         RNSD_BIN=$(command -v rnsd 2>/dev/null || echo "/usr/local/bin/rnsd")
     fi
 
-    # System-wide service (root) - based on templates/systemd/rnsd-user.service
-    # but adapted for system-level (User=root, absolute paths)
-    cat > /etc/systemd/system/rnsd.service << RNSD_SERVICE
-[Unit]
-Description=Reticulum Network Stack Daemon
-Documentation=https://reticulum.network
-After=network-online.target meshtasticd.service
-Wants=network-online.target
-
-# Stop crash-looping after 5 failures in 60 seconds
-# (e.g., NomadNet holding port 37428)
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-Type=simple
-User=root
-ExecStart=${RNSD_BIN} --service
-Restart=on-failure
-RestartSec=5
-
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=rnsd
-
-[Install]
-WantedBy=multi-user.target
-RNSD_SERVICE
+    RNSD_USER="$(ma_resolve_unit_user "" 2>/dev/null || true)"
+    rnsd_unit=/etc/systemd/system/rnsd.service
+    rnsd_rc=0
+    ma_install_rnsd_unit "$rnsd_unit" "$RNSD_BIN" "$RNSD_USER" || rnsd_rc=$?
+    if [[ $rnsd_rc -eq 0 ]]; then
+        rnsd_state=made
+        echo -e "  ${GREEN}✓ rnsd.service made (runs as ${RNSD_USER})${NC}"
+        # Radio access, and an RNS tree that user can write in, before it starts
+        for g in dialout plugdev; do
+            getent group "$g" >/dev/null || continue
+            usermod -aG "$g" "$RNSD_USER" \
+                || echo -e "  ${YELLOW}⚠ ${RNSD_USER} was not added to ${g}: a USB radio may not open${NC}" >&2
+        done
+        python3 "$MF_SCRIPT_DIR/fleet_foundation.py" apply --user "$RNSD_USER" || true
+        if ! ma_rns_tree_is_for "$RNSD_USER" /etc/reticulum; then
+            echo -e "  ${YELLOW}⚠ /etc/reticulum was not handed to ${RNSD_USER} (see above): rnsd may not start, or keep a log${NC}" >&2
+        fi
+    elif [[ $rnsd_rc -eq 3 && -s "$rnsd_unit" ]]; then
+        rnsd_state=kept
+        rnsd_as="$(_ma_unit_user "$rnsd_unit")"
+        echo "  rnsd.service is already here: kept as it is"
+        if [[ "$rnsd_as" == "root" || "$rnsd_as" == "0" ]]; then
+            echo -e "  ${YELLOW}⚠ rnsd runs as root. This installer does not change that.${NC}" >&2
+        fi
+    elif [[ $rnsd_rc -eq 3 ]]; then
+        rnsd_state=none
+        echo -e "  ${YELLOW}⚠ rnsd.service is masked or empty: left that way${NC}" >&2
+    else
+        rnsd_state=none
+        echo -e "  ${RED}✗ rnsd.service was NOT made (reason above)${NC}" >&2
+    fi
 
     # IPv6-DAD wait drop-in: without it AutoInterface binds a still-`tentative`
     # fe80 at boot and rnsd exits 255. Same template update.sh deploys, so a
@@ -1357,8 +1357,6 @@ RNSD_SERVICE
     # Fall back to the real uid; when that yields no operator (root with no
     # sudo context) SKIP the block loudly rather than deploy somewhere.
     # One resolver for user AND system units (unit_render.sh; #151 review F6).
-    # shellcheck source=lib/unit_render.sh
-    . "$INSTALL_DIR/scripts/lib/unit_render.sh"
     REAL_USER="$(ma_resolve_unit_user "" 2>/dev/null || true)"
     if [[ -z "$REAL_USER" || "$REAL_USER" == "root" ]]; then
         echo -e "  ${YELLOW}⚠ No operator login resolved (SUDO_USER='$SUDO_USER' USER='$USER') — skipping user-service deployment${NC}"
@@ -1391,21 +1389,30 @@ RNSD_SERVICE
     fi
 
     systemctl daemon-reload
-    systemctl enable rnsd 2>/dev/null || true
-    systemctl start rnsd 2>/dev/null || true
-    # Confirm rnsd actually came up instead of echoing "started" unconditionally
-    # (the rnsd gap — meshtasticd/meshanchor-map/meshanchor-daemon already verify
-    # is-active). A wedged rnsd here is the common Issue-#24 / missing-meshtastic
-    # case; surface it loudly.
-    sleep 2
-    if mf_systemctl_confirm rnsd; then
-        echo -e "  ${GREEN}✓ rnsd enabled and active${NC}"
-    else
-        echo -e "  ${YELLOW}⚠ rnsd enabled but NOT active — see the journalctl hint above.${NC}" >&2
-        echo -e "  ${YELLOW}  Common cause: meshtastic not importable by root (Issue #24).${NC}" >&2
+    # rnsd: a service that was here keeps its on/off too; only a new one is enabled
+    if [[ "$rnsd_state" == "made" ]]; then
+        systemctl enable rnsd 2>/dev/null || true
+    elif [[ "$rnsd_state" == "kept" ]] && ! systemctl is-enabled --quiet rnsd 2>/dev/null; then
+        rnsd_state=off
+        echo "  rnsd is not enabled on this box: left that way, not started"
     fi
-
-    echo -e "  ${GREEN}✓ Reticulum installed${NC}"
+    if [[ "$rnsd_state" == "made" || "$rnsd_state" == "kept" ]]; then
+        systemctl start rnsd 2>/dev/null || true
+        # Confirm rnsd actually came up instead of echoing "started" unconditionally
+        # (the rnsd gap — meshtasticd/meshanchor-map/meshanchor-daemon already verify
+        # is-active). A wedged rnsd here is the common Issue-#24 / missing-meshtastic
+        # case; surface it loudly.
+        sleep 2
+        if mf_systemctl_confirm rnsd; then
+            echo -e "  ${GREEN}✓ rnsd enabled and active${NC}"
+        else
+            echo -e "  ${YELLOW}⚠ rnsd enabled but NOT active — see the journalctl hint above.${NC}" >&2
+            echo -e "  ${YELLOW}  Common cause: meshtastic not importable by rnsd's user (Issue #24).${NC}" >&2
+        fi
+        echo -e "  ${GREEN}✓ Reticulum installed${NC}"
+    else
+        echo -e "  ${YELLOW}⚠ Reticulum installed, but no rnsd was started (reason above)${NC}" >&2
+    fi
 else
     echo -e "${CYAN}[4/8] Skipping Reticulum...${NC}"
     echo -e "  ${YELLOW}⊘ Skipped${NC}"

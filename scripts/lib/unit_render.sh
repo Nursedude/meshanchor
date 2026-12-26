@@ -34,7 +34,8 @@ _ma_valid_login() {
     # shadow useradd's charset; getent is the existence check. Excludes the
     # sed-unsafe set (| & \ whitespace).
     [[ -n "$1" && "$1" != "root" && "$1" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*\$?$ ]] \
-        && getent passwd "$1" >/dev/null 2>&1
+        && getent passwd "$1" >/dev/null 2>&1 \
+        && [[ "$(id -u "$1" 2>/dev/null || echo 0)" != 0 ]]   # root by another name
 }
 
 ma_resolve_unit_user() {
@@ -335,3 +336,67 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     ma_render_unit "$src" "$dst" "$user" || exit 1
     echo "rendered $(basename "$src") for $user -> $dst (run: systemctl daemon-reload)"
 fi
+
+# ma_make_rns_dirs DIR
+# Make what is missing of the RNS tree. What is there keeps its owner and mode:
+# a chmod on every run took the folder away from rnsd's own user (2026-12-26).
+ma_make_rns_dirs() {
+    local d
+    for d in "$1" "$1/interfaces" "$1/storage" "$1/storage/ratchets" "$1/storage/resources"; do
+        [[ -d "$d" ]] && continue
+        mkdir -p -m 755 "$d" || return 1
+        [[ "$d" == "$1/storage/"* ]] && { chown --reference="$1/storage" "$d" || return 1; }
+    done
+    return 0
+}
+
+# Can USER's rnsd write in the tree? Looked at, because the tool that hands it
+# over exits 0 when it had to skip it.
+ma_rns_tree_is_for() {
+    [[ "$(stat -c '%G %a' "$2" 2>/dev/null)" == "$1 1775" ]]
+}
+
+# ma_install_rnsd_unit UNIT RNSD_BIN USER
+# Make rnsd.service for USER. A unit that is there, masked included, is kept as
+# it is: who rnsd runs as and its options are the operator's (2026-12-26: every
+# installer run rewrote it as root). 0 = made, 3 = kept, 1 = not made (said).
+ma_install_rnsd_unit() {
+    local unit="$1" bin="$2" user="$3" tmp
+    [[ -e "$unit" || -L "$unit" ]] && return 3
+    if ! _ma_valid_login "$user"; then
+        echo "unit_render: rnsd.service NOT made: '$user' is root or not a login here, and rnsd must not run as root. Run the installer with sudo from your own login, or set MESHANCHOR_OPERATOR=<user>" >&2
+        return 1
+    fi
+    tmp="$(mktemp "$unit.XXXXXX")" || return 1
+    if ! cat > "$tmp" << RNSD_SERVICE
+[Unit]
+Description=Reticulum Network Stack Daemon
+Documentation=https://reticulum.network
+After=network-online.target meshtasticd.service
+Wants=network-online.target
+
+# Stop crash-looping after 5 failures in 60 seconds
+# (e.g., NomadNet holding port 37428)
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=$user
+ExecStart=$bin --config /etc/reticulum --service
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rnsd
+
+[Install]
+WantedBy=multi-user.target
+RNSD_SERVICE
+    then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 644 "$tmp" && mv "$tmp" "$unit" || { rm -f "$tmp"; return 1; }
+}
