@@ -43,6 +43,17 @@ def _rns_is_initialized() -> bool:
         return False
 
 
+def _rns_is_joined() -> bool:
+    """The instance finished joining. RNS keeps an instance whose constructor
+    failed, so "there is one" does not mean it is connected to anything."""
+    try:
+        inst = _RNS.Reticulum.get_instance()
+    except Exception:
+        return False
+    return any(getattr(inst, flag, False) for flag in (
+        "is_connected_to_shared_instance", "is_shared_instance", "is_standalone_instance"))
+
+
 class RNSDataCollectorMixin:
     """Mixin providing RNS data collection methods for MapDataCollector."""
 
@@ -110,7 +121,7 @@ class RNSDataCollectorMixin:
                 except ValueError as e:
                     # RNS joins, then installs signal handlers, which only the
                     # main thread may do. Joined is what matters here.
-                    if "main thread" not in str(e) or not _rns_is_initialized():
+                    if "main thread" not in str(e) or not _rns_is_joined():
                         raise
                     joined = True
                 if joined is None:
@@ -118,6 +129,10 @@ class RNSDataCollectorMixin:
                     self._note_rns_gap("rnsd did not let the map connect", running=True)
                     return []
 
+            if not _rns_is_joined():
+                self._note_rns_gap("it did not finish starting in the map; "
+                                   "restart the map service", running=True)
+                return []
             self._source_answered("rns", "rnsd")
 
             # Check for known destinations in path table

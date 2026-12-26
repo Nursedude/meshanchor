@@ -300,20 +300,26 @@ def test_rnsd_running_but_not_readable_is_a_gap(c):
         assert "rns" in _gaps(c, c._collect_rns_direct)[1]
 
 
-def test_joining_rns_from_a_worker_thread_is_not_a_failed_read(c):
-    """RNS joins first and installs its signal handlers last; off the main
-    thread only that last step fails. Seen live 2026-12-26 after a restart."""
+@pytest.mark.parametrize("error,joined,read", [
+    ("signal only works in main thread of the main interpreter", True, True),
+    ("signal only works in main thread of the main interpreter", False, False),
+    ("bad config", False, False),
+])
+def test_a_half_started_rns_is_never_called_read(c, error, joined, read):
+    """RNS keeps its instance from the first line of its constructor, joins,
+    then installs signal handlers. Off the main thread only that last step
+    fails (seen live 2026-12-26); any earlier failure must stay a gap."""
     mod = "utils._map_collector_rns"
-    off_main = ValueError("signal only works in main thread of the main interpreter")
+    inst = MagicMock(is_connected_to_shared_instance=joined, is_shared_instance=False,
+                     is_standalone_instance=False)
     with patch(SHARED, return_value=True), patch(f"{mod}._HAS_RNS", True), \
             patch(f"{mod}._RNS", MagicMock()) as rns, \
             patch("utils.paths.ReticulumPaths.get_configured_instance_name", return_value="t"), \
-            patch("utils.rns_init.open_reticulum", side_effect=off_main):
+            patch("utils.rns_init.open_reticulum", side_effect=ValueError(error)):
         rns.Transport.path_table = {}
-        with patch(f"{mod}._rns_is_initialized", side_effect=[False, True]):
-            assert _gaps(c, c._collect_rns_direct, rnsd=RUNS) == ([], {})
-        with patch(f"{mod}._rns_is_initialized", return_value=False):    # it did not join
-            assert "ValueError" in _gaps(c, c._collect_rns_direct, rnsd=RUNS)[1]["rns"]
+        rns.Reticulum.get_instance.side_effect = [None] + [inst] * 9
+        for _ in range(2):          # the second collect finds the instance already there
+            assert ("rns" in _gaps(c, c._collect_rns_direct, rnsd=RUNS)[1]) is not read
 
 
 # --- public MeshCore directory ------------------------------------------------
