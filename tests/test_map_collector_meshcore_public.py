@@ -10,12 +10,13 @@ import pytest
 
 msgpack = pytest.importorskip("msgpack")
 
+from src.utils._map_source_gaps import MapSourceGapsMixin
 from src.utils._map_collector_meshcore_public import (
     MeshCorePublicCollectorMixin,
 )
 
 
-class _Host(MeshCorePublicCollectorMixin):
+class _Host(MapSourceGapsMixin, MeshCorePublicCollectorMixin):
     """Minimal host class for the mixin — provides what the mixin expects."""
 
     def __init__(self, cache_path: Path, settings: dict | None = None):

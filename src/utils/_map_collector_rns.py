@@ -62,12 +62,14 @@ class RNSDataCollectorMixin:
             from utils.service_check import check_rns_shared_instance
             if not check_rns_shared_instance():
                 logger.debug("rnsd shared instance not available")
+                self._note_rns_gap("rnsd is not running")
                 return []
         except ImportError:
             pass  # Proceed without pre-check
 
         if not _HAS_RNS:
             logger.debug("RNS module not available for direct query")
+            self._note_rns_gap("the RNS library is not installed for the map", running=True)
             return []
 
         # Load RNS position cache for coordinate lookup
@@ -105,7 +107,10 @@ class RNSDataCollectorMixin:
                 # signal-in-thread cases internally — returns None on degrade.
                 if open_reticulum(str(client_config_dir), require_listener=True) is None:
                     logger.debug("RNS degraded this cycle — no shared instance")
+                    self._note_rns_gap("rnsd did not let the map connect", running=True)
                     return []
+
+            self._source_answered("rns", "rnsd")
 
             # Check for known destinations in path table
             if hasattr(_RNS.Transport, 'path_table') and _RNS.Transport.path_table:
@@ -161,6 +166,7 @@ class RNSDataCollectorMixin:
 
         except Exception as e:
             logger.debug(f"RNS direct query error: {e}")
+            self._note_rns_gap(f"could not be read ({type(e).__name__})", running=True)
 
         return features
 

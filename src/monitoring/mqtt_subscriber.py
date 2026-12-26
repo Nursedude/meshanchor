@@ -848,6 +848,7 @@ class MQTTNodelessSubscriber(MQTTMessageDecoderMixin):
         mesh_size = self.get_mesh_size()
 
         return {
+            "connected": self.is_connected(),   # the map reads this (_map_local_source_gaps)
             **self._stats,
             "node_count": len(self._nodes),
             "online_count": len(self.get_online_nodes()),

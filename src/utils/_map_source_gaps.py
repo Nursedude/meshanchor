@@ -7,15 +7,16 @@ nodes left the map and nothing said why. Each gap goes to the page in
 """
 import logging
 import math
-import time
 from typing import Dict, List
+
+from utils._map_local_source_gaps import MapLocalSourceGapsMixin
 
 logger = logging.getLogger(__name__)
 
-UNIT_RECHECK_S = 600   # systemd is asked only while the shared map is not answering
+SHARED_MAP_UNIT = "meshforge-maps"
 
 
-class MapSourceGapsMixin:
+class MapSourceGapsMixin(MapLocalSourceGapsMixin):
 
     def _reset_source_gaps(self) -> None:
         self._source_gaps: Dict[str, str] = {}
@@ -59,9 +60,7 @@ class MapSourceGapsMixin:
             client = cfg.build_client()
             payload = client.fetch_nodes()
             if payload is not None:
-                self._maps_answered = True
-                self._maps_unit = (None, None)   # the next failure asks systemd afresh
-                self._note_read("meshforge_maps")
+                self._source_answered("meshforge_maps", SHARED_MAP_UNIT)
                 rows = payload["features"]
                 good = [f for f in rows if _usable(f)]
                 if len(good) < len(rows):
@@ -83,18 +82,10 @@ class MapSourceGapsMixin:
         from utils import meshforge_maps_lifecycle as life
         from utils.meshforge_maps_config import maps_endpoint_is_configured
         chosen = bool(cfg is None or maps_endpoint_is_configured()
-                      or getattr(self, "_maps_answered", False))
+                      or self._was_read("meshforge_maps"))
         if cfg is None or not life.is_localhost(cfg.host):
             return True
-        at, unit = getattr(self, "_maps_unit", (None, None))
-        if at is None or time.monotonic() - at > UNIT_RECHECK_S:
-            unit = life.get_unit_status()
-            self._maps_unit = (time.monotonic(), unit)
-        if unit.installed:
-            return not (unit.enabled is False and unit.active is False)
-        if unit.error:
-            logger.debug("shared map: cannot tell if it is installed: %s", unit.error)
-        return chosen
+        return self._unit_expected(SHARED_MAP_UNIT, otherwise=chosen)
 
 
 def _usable(feature) -> bool:

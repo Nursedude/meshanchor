@@ -127,7 +127,12 @@ class MeshtasticDataCollectorMixin:
         host = self.get_meshtasticd_host()
 
         # Strategy 1: HTTP API (preferred — doesn't conflict with gateway bridge)
+        seen_before = self._total_nodes_seen
         features = self._collect_via_http(host)
+        # nodes it lists without a position were read too
+        http_read = bool(features) or self._total_nodes_seen > seen_before
+        if http_read:
+            self._source_answered("meshtasticd", "meshtasticd")
         if features:
             return features
 
@@ -142,24 +147,37 @@ class MeshtasticDataCollectorMixin:
             sock.close()
             if result != 0:
                 logger.debug(f"meshtasticd not reachable at {host}:{port}")
+                if not http_read:
+                    self._note_meshtasticd_gap(f"{host}:{port} did not answer")
                 return []
-        except OSError:
+        except OSError as e:
+            if not http_read:
+                self._note_meshtasticd_gap(f"{host}:{port} could not be reached ({type(e).__name__})")
             return []
 
+        self._meshtasticd_error = None
         features = self._collect_via_tcp_interface()
         if features:
+            self._source_answered("meshtasticd", "meshtasticd")
             return features
 
         # On a TCP-collect timeout the daemon is wedged; the CLI fallback hits
         # the same daemon and only adds latency to the held _collect_lock.
         # _collect_via_tcp_interface set the wedge flag, so skip the fallback.
         if getattr(self, "_meshtasticd_collect_wedged", False):
+            if not http_read:
+                self._note_meshtasticd_gap("it did not send its node list in time", running=True)
             return []
 
         # Strategy 3: Fall back to CLI parsing
         features = self._collect_via_cli()
         if features:
             logger.debug(f"meshtasticd (CLI): {len(features)} nodes with position")
+        if features or not self._meshtasticd_error:
+            self._source_answered("meshtasticd", "meshtasticd")
+        elif not http_read:
+            self._note_meshtasticd_gap(
+                f"its node list could not be read ({self._meshtasticd_error})", running=True)
 
         return features
 
@@ -337,7 +355,7 @@ class MeshtasticDataCollectorMixin:
         Returns ``(features, total_nodes, timed_out)``.
         """
         result = {"features": [], "no_position": [], "total": 0,
-                  "lock_contended": False}
+                  "lock_contended": False, "error": None}
 
         def _worker():
             # Full lifecycle under the connection-manager lock. acquire_lock
@@ -360,6 +378,7 @@ class MeshtasticDataCollectorMixin:
                     safe_close_interface(interface)
             except Exception as e:  # noqa: BLE001 — degraded source, not fatal
                 logger.debug("%s interface collection error: %s", source, e)
+                result["error"] = type(e).__name__
             finally:
                 manager.release_lock()
 
@@ -391,6 +410,8 @@ class MeshtasticDataCollectorMixin:
         # Clean join — publish from THIS thread. The worker never touches self's
         # mutable lists, so this is the only writer (no interleave, #8).
         self._nodes_without_position.extend(result["no_position"])
+        if source == "meshtasticd":
+            self._meshtasticd_error = result["error"]
         return result["features"], result["total"], False
 
     def _collect_via_tcp_interface(self) -> List[Dict]:
@@ -404,6 +425,7 @@ class MeshtasticDataCollectorMixin:
         Also populates self._nodes_without_position for nodes lacking GPS.
         """
         if not _HAS_MESHTASTIC_CONN:
+            self._meshtasticd_error = "no meshtastic library"
             return []
         host = self.get_meshtasticd_host()
         port = self.get_meshtasticd_port()

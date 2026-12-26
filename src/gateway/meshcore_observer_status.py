@@ -194,6 +194,35 @@ class ObserverView:
     context: Dict[str, Any] = field(default_factory=dict)
 
 
+def daemon_faults(doc: Dict[str, Any], *, now: datetime,
+                  stale_after_s: float) -> Tuple[list, Optional[float], Any]:
+    """(faults, file age, daemon.status): why the file is not the word of a
+    running daemon. THE freshness rule for every reader of daemon_status.json
+    (this module's observer line, the map's source gaps)."""
+    faults, file_age = [], None
+    daemon = doc.get("daemon")
+    try:
+        updated = datetime.fromisoformat(str(doc.get("updated_at")))
+    except ValueError:
+        updated = None
+    if updated is None:
+        faults.append("daemon status has no valid updated_at")
+    elif updated.tzinfo is None:
+        faults.append("daemon status updated_at has no timezone")
+    else:
+        file_age = (now - updated).total_seconds()
+        written = daemon.get("status_file_interval") if isinstance(daemon, dict) else None
+        window = 3 * float(written) if _valid_interval(written) else stale_after_s
+        if file_age < -_FUTURE_TOLERANCE_S:
+            faults.append("daemon status timestamp is in the future (clock step?)")
+        elif file_age > window:
+            faults.append(f"STALE ({_age(file_age)} old)")
+    dstatus = daemon.get("status") if isinstance(daemon, dict) else None
+    if dstatus != "running":
+        faults.append(f"daemon status is {dstatus!r}, not running")
+    return faults, file_age, dstatus
+
+
 def _view(doc: Any, *, now: datetime, stale_after_s: float,
           unit_state: Optional[str]) -> ObserverView:
     ctx: Dict[str, Any] = {"unit_state": unit_state}
@@ -221,29 +250,11 @@ def _view(doc: Any, *, now: datetime, stale_after_s: float,
     faults = []
     if unit_state is not None and unit_state != "active":
         faults.append(f"meshanchor-daemon unit is {unit_state!r}")
-    try:
-        updated = datetime.fromisoformat(str(doc.get("updated_at")))
-    except ValueError:
-        updated = None
-    if updated is None:
-        faults.append("daemon status has no valid updated_at")
-    elif updated.tzinfo is None:
-        faults.append("daemon status updated_at has no timezone")
-    else:
-        file_age = (now - updated).total_seconds()
+    file_faults, file_age, ctx["daemon_status"] = daemon_faults(
+        doc, now=now, stale_after_s=stale_after_s)
+    faults += file_faults
+    if file_age is not None:
         ctx["file_age_s"] = file_age
-        daemon = doc.get("daemon")
-        written = daemon.get("status_file_interval") if isinstance(daemon, dict) else None
-        window = 3 * float(written) if _valid_interval(written) else stale_after_s
-        if file_age < -_FUTURE_TOLERANCE_S:
-            faults.append("daemon status timestamp is in the future (clock step?)")
-        elif file_age > window:
-            faults.append(f"STALE ({_age(file_age)} old)")
-    daemon = doc.get("daemon")
-    dstatus = daemon.get("status") if isinstance(daemon, dict) else None
-    ctx["daemon_status"] = dstatus
-    if dstatus != "running":
-        faults.append(f"daemon status is {dstatus!r}, not running")
     if not isinstance(gb, dict):
         faults.append("daemon status has no gateway_bridge entry")
     else:

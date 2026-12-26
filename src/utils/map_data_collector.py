@@ -911,11 +911,22 @@ class MapDataCollector(
             logger.debug(f"daemon /radio unreachable: {e}")
             self._daemon_radio_state = None
             self._daemon_radio_state_at = now
+            code = getattr(e, "code", None)   # HTTPError: the daemon did answer
+            if code is not None or isinstance(e, ValueError):
+                self._note_read("meshanchor_daemon")
+            if code == 503:
+                self._note_no_radio_open()
+            elif code is not None:
+                self._note_gap("meshcore_radio", f"the MeshAnchor service answered HTTP {code}")
+            elif isinstance(e, ValueError):
+                self._note_gap("meshcore_radio", "the answer could not be read")
+            else:
+                self._note_daemon_silent()
             return None
-        if not isinstance(body, dict):
-            return None
-        radio = body.get("radio")
+        self._note_read("meshanchor_daemon")
+        radio = body.get("radio") if isinstance(body, dict) else None
         if not isinstance(radio, dict):
+            self._note_gap("meshcore_radio", "the answer could not be read")
             return None
         self._daemon_radio_state = radio
         self._daemon_radio_state_at = now
@@ -934,6 +945,7 @@ class MapDataCollector(
         state = self._fetch_daemon_radio_state()
         if state is None:
             return None
+        current = self._judge_radio(state)
 
         pubkey = (state.get("public_key") or "").lower()
         lat = state.get("radio_lat")
@@ -947,9 +959,9 @@ class MapDataCollector(
             lat=lat,
             lon=lon,
             network="meshcore",
-            is_online=True,
+            is_online=current,
             is_local=True,
-            last_seen="now",
+            last_seen="now" if current else "",
             last_heard=state.get("last_refresh_ts"),
         )
         feature["properties"]["source"] = "meshcore_self"
@@ -962,8 +974,10 @@ class MapDataCollector(
         """Collect nodes from MQTT subscriber if available.
 
         Tries the live subscriber singleton first (best data, includes sensors),
-        then falls back to cached GeoJSON file.
+        then falls back to cached GeoJSON file. The daemon's own reader fills
+        that file; whether IT still hears the broker is judged first.
         """
+        self._judge_mqtt()
         # Try live subscriber first (has real-time sensor data)
         try:
             subscriber = get_local_subscriber()
@@ -989,6 +1003,7 @@ class MapDataCollector(
                         return data.get("features", [])
         except Exception as e:
             logger.debug(f"MQTT cache collection error: {e}")
+            self._note_gap("mqtt", f"its node file could not be read ({type(e).__name__})")
 
         return []
 

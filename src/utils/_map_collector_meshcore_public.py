@@ -17,6 +17,7 @@ cleanly.
 Expects on the host class:
     - self._is_valid_coordinate(lat, lon)
     - self._make_feature(...)
+    - MapSourceGapsMixin (_note_gap, _source_answered, _was_read)
     - get_real_user_home() (module-level import)
 
 Settings (~/.config/meshanchor/map_settings.json):
@@ -66,6 +67,10 @@ DEFAULT_MAX_NODES = 50_000  # soft safety cap
 MAX_MESHCORE_PUBLIC_BYTES = 48 * 1024 * 1024
 
 _CACHE_FILENAME = "meshcore_public_cache.msgpack"
+
+# A saved list older than this is worth a word on the page. Its nodes are kept
+# for 30 days, so an outage of an hour or two hides nobody.
+STALE_LIST_GAP_S = 24 * 3600
 
 
 def _safe_int(value, default: int) -> int:
@@ -181,6 +186,7 @@ class MeshCorePublicCollectorMixin:
                         "(hostile/misconfigured upstream); not caching",
                         MAX_MESHCORE_PUBLIC_BYTES,
                     )
+                    self._note_gap("meshcore_public", "the answer was too large")
                     return []
                 logger.info(
                     "meshcore_public: fetched %d bytes from %s",
@@ -193,30 +199,41 @@ class MeshCorePublicCollectorMixin:
                 if cache_path.exists():
                     try:
                         raw = cache_path.read_bytes()
+                        age = time.time() - cache_path.stat().st_mtime
                         logger.info(
-                            "meshcore_public: using stale cache (%.1fh old)",
-                            (time.time() - cache_path.stat().st_mtime) / 3600,
-                        )
+                            "meshcore_public: using stale cache (%.1fh old)", age / 3600)
+                        if age > STALE_LIST_GAP_S:
+                            self._note_gap("meshcore_public",
+                                           f"no answer; the list is {age / 3600:.0f} h old")
                     except OSError:
+                        self._note_gap("meshcore_public", "no answer, and no saved list to show")
                         return []
                 else:
+                    # A box that never had the list (offline by design) has
+                    # nothing to miss.
+                    if url != DEFAULT_MESHCORE_PUBLIC_URL or self._was_read("meshcore_public"):
+                        self._note_gap("meshcore_public", "no answer")
                     return []
 
         if not raw:
+            self._note_gap("meshcore_public", "the answer was empty")
             return []
 
         try:
             data = _msgpack.unpackb(raw, raw=False, timestamp=3)
         except Exception as e:
             logger.warning("meshcore_public: msgpack decode error: %s", e)
+            self._note_gap("meshcore_public", "the list could not be read")
             return []
 
         if not isinstance(data, list):
             logger.warning(
                 "meshcore_public: expected list, got %s", type(data).__name__,
             )
+            self._note_gap("meshcore_public", "the answer was not a node list")
             return []
 
+        self._source_answered("meshcore_public")
         return self._meshcore_public_to_features(data, cfg.get("max_nodes", DEFAULT_MAX_NODES))
 
     def _meshcore_public_save_cache(self, path: Path, raw: bytes) -> None:

@@ -122,7 +122,7 @@ def test_malformed_rows_are_dropped_and_counted(c):
 
 def test_turning_it_off_is_not_reported_as_a_recovery(c, caplog):
     clock = [1000.0]
-    with patch("utils._map_source_gaps.time.monotonic", lambda: clock[0]), \
+    with patch("utils._map_local_source_gaps.time.monotonic", lambda: clock[0]), \
             caplog.at_level(logging.WARNING, logger="utils._map_source_gaps"):
         assert _pull(c, side_effect=REFUSED)[1]
         clock[0] += 599
