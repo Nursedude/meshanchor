@@ -62,7 +62,7 @@ jobs:
         run: python -m compileall -q src
 
   test:
-    name: Test Suite
+    name: Test Suite (${{ matrix.python-version }}${{ matrix.label }})
     runs-on: ubuntu-latest
     # 15, not 10 (raised 2026-11-24, operator). Measured: the last 24 test jobs
     # (12 runs x 3.10/3.11) ran 7.3-9.6 min; run 45453445924 attempt 1 was
@@ -78,6 +78,13 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ['3.10', '3.11']
+        label: ['']
+        # Every optional library installed (2026-12-25, MeshForge's twin leg).
+        # The plain legs are minimal on purpose, and SKIP what needs them.
+        include:
+          - python-version: '3.11'
+            label: ', all libraries'
+            full: true
 
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -112,6 +119,23 @@ jobs:
           pip install meshtastic || echo "meshtastic optional gateway - continuing"
           pip install folium || echo "folium optional - continuing"
 
+      - name: Install every optional library (all-libraries leg)
+        # No "|| echo optional" here: a library missing from THIS leg turns
+        # its tests back into silent skips, so the imports are proved too.
+        if: matrix.full
+        run: |
+          pip install -r requirements/rns.txt -r requirements/ci_full.txt
+          python - <<'PY'
+          import cryptography, folium, LXMF, meshtastic.protobuf.mqtt_pb2
+          import msgpack, OpenSSL, paho.mqtt.client, prometheus_client
+          import RNS.vendor.configobj, websockets
+          PY
+          pip freeze
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mosquitto
+          # the package starts a broker on 1883; the tests start their own
+          sudo systemctl disable --now mosquitto
+
       - name: Run tests
         id: pytest
         shell: bash
@@ -127,7 +151,8 @@ jobs:
           # like it should already have the answer. A truncation that HIDES the
           # failure summary is worse than no log at all. Stream everything;
           # tee keeps the artifact copy.
-          python -m pytest tests/ -v --tb=short --timeout=30 --timeout-method=thread \
+          # -ra: the summary names every skipped test and why
+          python -m pytest tests/ -v --tb=short --timeout=30 --timeout-method=thread -ra \
             --ignore=tests/test_bridge_integration.py \
             2>&1 | tee /tmp/pytest.log
         env:
@@ -159,7 +184,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: pytest-log-py${{ matrix.python-version }}
+          name: pytest-log-py${{ matrix.python-version }}${{ matrix.full && '-full' || '' }}
           path: /tmp/pytest.log
           if-no-files-found: ignore
 

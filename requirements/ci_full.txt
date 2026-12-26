@@ -1,0 +1,15 @@
+# Every optional library the tests can use, pinned. Install it WITH the forks:
+#   pip install -r requirements/rns.txt -r requirements/ci_full.txt
+#
+# WHY (2026-12-25): CI had none of these, so tests/test_mqtt_downlink_inject.py
+# (88 tests) and the RNS, encryption and websocket tests were skipped there.
+# The plain legs stay: they prove the app runs WITHOUT them.
+# Python 3.11+ (websockets 17). cryptography and pyOpenSSL come from rns.txt.
+# Same versions as MeshForge's requirements/ci_full.txt; the compute workers'
+# venvs are built from that one.
+meshtastic==2.7.11
+folium==0.20.0
+paho-mqtt==2.1.0
+websockets==17.4
+prometheus_client==0.27.0
+msgpack==1.2.4
