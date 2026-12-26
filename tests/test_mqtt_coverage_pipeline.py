@@ -15,14 +15,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.monitoring.mqtt_subscriber import (
+from monitoring.mqtt_subscriber import (
     MQTTNodelessSubscriber,
     MQTTNode,
     MQTTMessage,
     VALID_LAT_RANGE,
     VALID_LON_RANGE,
 )
-from src.utils.coverage_map import CoverageMapGenerator, MapNode
+from utils.coverage_map import CoverageMapGenerator, MapNode
 
 
 # =============================================================================
