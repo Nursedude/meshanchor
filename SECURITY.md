@@ -13,9 +13,12 @@ MeshAnchor is beta software run from `main`; fixes land on `main`, not on old ta
 
 **Please do NOT report security vulnerabilities through public GitHub issues.**
 
-Instead, please report security issues by emailing the maintainers directly. You should receive a response within 48 hours. If the issue is confirmed, we will release a patch as soon as possible depending on complexity.
+Instead, open a GitHub issue titled **"Security contact request"** with no
+details of the problem. The maintainer will reply with a private channel.
+This is a one-maintainer project: we aim to answer within a few days, and a
+confirmed issue is fixed on `main` as soon as complexity allows.
 
-Please include:
+Once you have the private channel, and only there, please include:
 - Description of the vulnerability
 - Steps to reproduce
 - Potential impact
@@ -218,7 +221,7 @@ send_message(node_id, message)  # No validation!
 
 ## Security Contact
 
-For security concerns, contact the maintainers through GitHub.
+Open a GitHub issue titled "Security contact request" with no details; the maintainer will reply with a private channel.
 
 ## Acknowledgments
 
