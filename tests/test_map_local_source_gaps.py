@@ -156,6 +156,8 @@ def test_another_program_on_8081_is_not_our_daemon(c, unit):
     for kw in ({"body": {"x": 1}}, {"error": ValueError("not JSON")},
                {"error": urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO(b""))}):
         assert _radio(c, meshanchor_daemon=unit, **kw) == (None, {})
+    _doc(c, age_s=9999)                 # an old install's file, and a 503 from a stranger
+    assert _radio(c, error=_503(), meshanchor_daemon=unit) == (None, {})
 
 
 def test_an_old_read_error_does_not_outrank_a_bridge_that_is_connected(c):
@@ -164,6 +166,8 @@ def test_an_old_read_error_does_not_outrank_a_bridge_that_is_connected(c):
     _doc(c, meshcore="healthy")
     feature, gaps = _radio(c, stuck)
     assert gaps == {} and feature["properties"]["is_online"] is True
+    _doc(c, meshcore="degraded")                      # connected, with errors
+    assert _radio(c, stuck)[1] == {}
     _doc(c, meshcore="healthy", age_s=600)            # an old "healthy" proves nothing
     assert "Refresh failed" in _radio(c, stuck)[1]["meshcore_radio"]
     _doc(c, meshcore="healthy")                       # never read: its marker IS missing
@@ -174,6 +178,10 @@ def test_the_journal_says_the_daemon_is_back(c, caplog):
     with caplog.at_level(logging.WARNING, logger="utils._map_source_gaps"):
         _radio(c, error=REFUSED, meshanchor_daemon=RUNS)
         _radio(c, {"radio": RADIO}, meshanchor_daemon=RUNS)
+        assert "meshanchor_daemon is read again" in caplog.text
+        caplog.clear()
+        _radio(c, error=REFUSED, meshanchor_daemon=RUNS)
+        _radio(c, error=_503(), meshanchor_daemon=RUNS)      # back, though with no radio
     assert "meshanchor_daemon is read again" in caplog.text
 
 
@@ -228,17 +236,23 @@ def test_nodes_already_read_are_served_with_the_gap(c):
     assert len(feats) == 1 and "mqtt" in gaps
     (c._cache_dir / "mqtt_nodes.json").write_text("{half")
     _doc(c, connected=True)
-    assert "could not be read" in _gaps(c, c._collect_mqtt)[1]["mqtt"]
+    assert "could not be read" in _gaps(c, c._collect_mqtt)[1]["mqtt_nodes"]
 
 
 def test_a_node_file_that_reads_again_is_said_to_be_read_again(c, caplog):
     path = c._cache_dir / "mqtt_nodes.json"
     path.write_text("{half")
     with caplog.at_level(logging.WARNING, logger="utils._map_source_gaps"):
-        assert "mqtt" in _gaps(c, c._collect_mqtt)[1]
+        assert "mqtt_nodes" in _gaps(c, c._collect_mqtt)[1]
         path.write_text(json.dumps({"type": "FeatureCollection", "features": []}))
         assert _gaps(c, c._collect_mqtt)[1] == {}
-    assert "mqtt is read again" in caplog.text
+        assert "mqtt_nodes is read again" in caplog.text
+        caplog.clear()
+        _doc(c, connected=False)
+        assert list(_gaps(c, c._collect_mqtt)[1]) == ["mqtt"]
+        _doc(c)                         # reader turned off: the broker never came back
+        assert _gaps(c, c._collect_mqtt)[1] == {}
+    assert "mqtt is no longer expected" in caplog.text and "read again" not in caplog.text
 
 
 def test_the_daemon_really_exports_connected():
@@ -388,7 +402,7 @@ def test_systemd_is_asked_once_while_a_source_stays_down(c):
 
 
 def test_page_names_every_source(tmp_path):
-    names = ["meshanchor_daemon", "meshcore_radio", "mqtt", "rns", "meshcore_public", "meshtasticd"]
+    names = ["meshanchor_daemon", "meshcore_radio", "mqtt", "mqtt_nodes", "rns", "meshcore_public", "meshtasticd"]
     got = _js(_fn("sourceGapText"), json.dumps([[{"source": n, "reason": "r"}] for n in names])
               + ".map(sourceGapText)", tmp_path)
     assert not [n for n, text in zip(names, got) if "missing: " + n in text]

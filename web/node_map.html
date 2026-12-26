@@ -3575,7 +3575,7 @@
     function sourceGapText(gaps) {
         const names = {meshforge_maps: 'the shared map', aredn: 'AREDN',
             meshanchor_daemon: 'the MeshAnchor service here', meshcore_radio: 'the MeshCore radio here',
-            mqtt: 'MQTT', rns: 'Reticulum (RNS)', meshcore_public: 'the public MeshCore list',
+            mqtt: 'MQTT', mqtt_nodes: 'the saved MQTT nodes', rns: 'Reticulum (RNS)', meshcore_public: 'the public MeshCore list',
             meshtasticd: 'the Meshtastic radio'};
         const list = (Array.isArray(gaps) ? gaps : []).filter(g => g && g.source);
         if (!list.length) return '';

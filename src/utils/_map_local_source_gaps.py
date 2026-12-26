@@ -96,7 +96,10 @@ class MapLocalSourceGapsMixin:
             self._note_gap("meshcore_radio", reason)
 
     def _note_no_radio_open(self) -> None:
-        """The daemon answered: no radio is open. A fault only where one belongs."""
+        """503: no radio is open. A fault only where a daemon and a radio belong."""
+        if not self._daemon_expected():
+            return
+        self._note_read("meshanchor_daemon")
         state, _fault = self._bridge_radio_state()
         if self._was_read("meshcore_radio") or state not in (None, "disabled"):
             self._note_gap("meshcore_radio", "the MeshAnchor service has no radio open")
@@ -105,7 +108,7 @@ class MapLocalSourceGapsMixin:
         """True = these values are the radio's now. /radio keeps serving the
         last ones it read, so it alone cannot say the radio is still there."""
         state, fault = self._bridge_radio_state()
-        connected = state == "healthy" and not fault
+        connected = state in ("healthy", "degraded") and not fault
         if not radio.get("source"):
             reason = str(radio.get("error") or "it has not been read yet")
         elif radio.get("error") and not connected:

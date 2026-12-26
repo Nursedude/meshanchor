@@ -913,7 +913,6 @@ class MapDataCollector(
             self._daemon_radio_state_at = now
             code = getattr(e, "code", None)   # HTTPError: the daemon did answer
             if code == 503:
-                self._note_read("meshanchor_daemon")
                 self._note_no_radio_open()
             elif code is not None:
                 self._note_bad_radio_answer(f"the MeshAnchor service answered HTTP {code}")
@@ -998,12 +997,12 @@ class MapDataCollector(
                         and age < MQTT_CACHE_FRESH_S:
                     with open(mqtt_cache) as f:
                         data = json.load(f)
-                    self._note_read("mqtt")
+                    self._note_read("mqtt_nodes")
                     if data.get("type") == "FeatureCollection":
                         return data.get("features", [])
         except Exception as e:
             logger.debug(f"MQTT cache collection error: {e}")
-            self._note_gap("mqtt", f"its node file could not be read ({type(e).__name__})")
+            self._note_gap("mqtt_nodes", f"the file could not be read ({type(e).__name__})")
 
         return []
 
