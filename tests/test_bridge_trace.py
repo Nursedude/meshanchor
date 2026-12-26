@@ -444,9 +444,7 @@ def test_a_stopped_daemon_is_said():
     assert "not seen running" in " ".join(text.split())
 
 
-def test_the_bridge_says_it_traces_before_any_thread_starts(live):
-    import inspect
-    src = inspect.getsource(type(live).start)
-    assert 0 < src.index("say_tracing()") < src.index("threading.Thread(")
-    bt.say_tracing()
+def test_the_bridge_loop_says_that_it_traces(live):
+    live._running = False
+    live._bridge_loop()
     assert "No message has been bridged" in _screen(dc.get_singleton().snapshot())
