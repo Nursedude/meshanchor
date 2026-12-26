@@ -112,6 +112,31 @@ def pytest_sessionfinish(session, exitstatus):
         warnings.warn(f"thread guard uninstall failed: {e}", stacklevel=2)
 
 
+_mqtt_started = weakref.WeakSet()
+try:
+    from paho.mqtt.client import Client as _PahoClient
+except ImportError:
+    pass
+else:
+    _paho_loop_start = _PahoClient.loop_start
+
+    def _tracked_loop_start(self, *a, **k):
+        _mqtt_started.add(self)
+        return _paho_loop_start(self, *a, **k)
+    _PahoClient.loop_start = _tracked_loop_start
+
+
+@pytest.fixture(autouse=True)
+def _stop_leaked_mqtt_clients():
+    """No MQTT client outlives its test: it retries for ever, and while a later
+    test fakes time.sleep its wait is a busy loop (CI run 51900455249)."""
+    yield
+    for client in list(_mqtt_started):
+        _mqtt_started.discard(client)
+        client.disconnect()
+        client.loop_stop()
+
+
 @pytest.fixture(autouse=True)
 def _reset_event_bus_subscribers():
     """Clear event_bus subscribers between tests.

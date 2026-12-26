@@ -55,7 +55,9 @@ def subscriber():
         "reconnect_delay": 1,
         "max_reconnect_delay": 10,
     }
-    return MQTTNodelessSubscriber(config=config)
+    s = MQTTNodelessSubscriber(config=config)
+    yield s
+    s._stop_event.set()     # or its reconnect thread dials out in a later test
 
 
 # =============================================================================
