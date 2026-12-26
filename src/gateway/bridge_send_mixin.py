@@ -185,7 +185,9 @@ class BridgeSendMixin:
         ok = self._send_to_meshtastic_once(message, destination, channel,
                                            source=source,
                                            record_sent=record_sent)
-        if not ok:   # it left no delivery event: say so on the trace
+        # No delivery event says it failed, so the trace must. Not for a queue
+        # row's retry (record_sent False): the row is the story (review r1).
+        if not ok and record_sent:
             bridge_trace.mark("failed", "meshtastic", source=source,
                               recipient=bridge_trace.mesh_recipient(destination),
                               reason="the radio refused or did not answer")

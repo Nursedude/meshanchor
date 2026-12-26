@@ -340,9 +340,10 @@ class MeshCoreDmAckMixin:
             self.stats.setdefault(stat, 0)
             self.stats[stat] += 1
         self._store_dm_outcome(o)
-        event = o.ctx.get("trace_event")
+        event = o.ctx.get("_dm_trace_event")
         if event and o.kind in ("delivered", "late"):
-            with bridge_trace.resume(o.ctx):
+            with bridge_trace.resume(
+                    {bridge_trace.TRACE_KEY: o.ctx.get("_dm_trace")}):
                 bridge_trace.mark("delivered", "meshcore", bridge_trace.CONTACT,
                                   event_id=event)
         # witness line: ids + timings only — reply_ctx carries no text

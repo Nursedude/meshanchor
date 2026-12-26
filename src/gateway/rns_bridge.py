@@ -862,6 +862,7 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         queue instead of being dropped. The bridge drains queued messages
         when the destination comes back up.
         """
+        bridge_trace.announce()
         loop_count = 0
         while self._running:
             try:

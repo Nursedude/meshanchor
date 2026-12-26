@@ -69,8 +69,11 @@ def entry_lines(entry: Any) -> List[str]:
     if not isinstance(entry, dict):
         return ["?  misshaped entry (not shown)"]
     ts = entry.get("ts")
-    when = (time.strftime("%m-%d %H:%M:%S", time.localtime(ts))
-            if isinstance(ts, (int, float)) else "time unknown")
+    try:
+        when = time.strftime("%m-%d %H:%M:%S", time.localtime(ts))
+    except (TypeError, ValueError, OverflowError, OSError):
+        when = "time unknown"
+    when = when if ts is not None else "time unknown"
     origin = str(entry.get("origin") or "")
     origin = origin if origin.startswith("!") else origin[:8]
     out = [f"{when}  from {entry.get('source') or '?'} {origin}".rstrip()]
@@ -113,7 +116,11 @@ def render_messages(fetcher=None, unit_resolver=None,
     if errors > 0:
         out += _wrap(f"⚠ {errors} record write(s) failed — an entry may be "
                      f"missing or incomplete.") + [""]
-    if not traces["messages"]:
+    if not traces["messages"] and not traces.get("since"):
+        out += _wrap("UNKNOWN — the gateway here has not said that it traces "
+                     "messages (older than this screen, or never started). "
+                     "That is not the same as no messages.")
+    elif not traces["messages"]:
         out += (_wrap("UNKNOWN — messages were bridged, or records lost, but "
                       "none can be shown whole.") if errors > 0 or hidden > 0
                 else ["No message has been bridged since tracing began."])

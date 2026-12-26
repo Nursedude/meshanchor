@@ -212,7 +212,8 @@ class MeshCoreOutboundMixin:
             logger.warning(
                 f"MeshCore outbound refused by tx_guard — dropped: {e}")
             bridge_trace.mark(
-                "lost", "meshcore", source=source, reason="refused by the transmit guard",
+                "lost", "meshcore", source=source, event_id=msg_id or "",
+                reason="refused by the transmit guard",
                 recipient=bridge_trace.CONTACT if dest else bridge_trace.BROADCAST)
         except Exception as e:
             logger.error(f"Error processing outbound MeshCore message: {e}")
@@ -256,7 +257,10 @@ class MeshCoreOutboundMixin:
 
         def _rec(*a, **k):   # BIC-2: every outcome on this send's leg
             if queued and a and a[0] == "sent":
-                return       # the persistent queue already recorded SENT
+                # the persistent queue already recorded SENT, at the hand-off
+                bridge_trace.mark("aired", "meshcore", rcpt, source=source,
+                                  event_id=msg_id or "")
+                return
             _record_tx(*a, source=source, recipient=rcpt, **k)
 
         if not self._meshcore or not self._connected:
@@ -353,11 +357,12 @@ class MeshCoreOutboundMixin:
                             return _companion_refused(err, msg_id, f"DM {destination!r}",
                                               source=source, recipient=rcpt)
                         if reply_ctx is not None:
-                            if isinstance(reply_ctx, dict):   # its receipt's home
-                                reply_ctx = {
-                                    **reply_ctx, "trace_event": msg_id,
-                                    bridge_trace.TRACE_KEY:
-                                        bridge_trace.for_event(source)}
+                            trace = bridge_trace.for_event(source)
+                            if trace and isinstance(reply_ctx, dict):
+                                # its receipt comes back to this message
+                                # (_dm_ keys never ride into a notice)
+                                reply_ctx = {**reply_ctx, "_dm_trace": trace,
+                                             "_dm_trace_event": msg_id}
                             self._register_dm_ack_watch(
                                 send_evt, destination, reply_ctx)
                         else:
@@ -548,7 +553,7 @@ class MeshCoreOutboundMixin:
             self._send_queue.put_nowait(msg)
             queued = True
             bridge_trace.mark(
-                "queued", "meshcore", source=source, event_id=msg.id,
+                "handed", "meshcore", source=source, event_id=msg.id,
                 recipient=(bridge_trace.CONTACT if destination
                            else bridge_trace.BROADCAST))
             # Record outbound for TUI parity — operators need to see what
@@ -610,6 +615,10 @@ class MeshCoreOutboundMixin:
 
         try:
             self._send_queue.put_nowait(payload)
+            bridge_trace.mark(
+                "handed", "meshcore", event_id=payload.get('_queue_msg_id') or "",
+                recipient=(bridge_trace.CONTACT if destination
+                           else bridge_trace.BROADCAST))
             return True
         except Full:
             logger.warning("MeshCore send queue full (persistent)")

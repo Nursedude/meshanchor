@@ -343,6 +343,42 @@ def test_a_failed_radio_send_put_on_the_queue_is_one_line(live, queue):
     assert _legs()[("meshtastic", "^all")] == "queued"
 
 
+def test_a_retried_egress_row_is_judged_by_its_end(live, queue):
+    # review r1 #1: each failed retry left one more FAILED on a sent message
+    live._mesh_handler = None
+    live.config.meshtastic_egress = SimpleNamespace(
+        enabled=True, host="h", port=1, tls=False, channel_index=0)
+    live._persistent_queue = queue
+    queue.register_sender("meshtastic", live._queue_send_meshtastic_egress)
+    with patch("gateway.meshtastic_protobuf_client.send_text_direct",
+               side_effect=[False, False, True]):
+        _from_rns(live, _rns_message())
+        for want in ("queued", "sent_broadcast"):
+            with queue._get_connection() as conn:
+                conn.execute("UPDATE messages SET retry_after = NULL")
+            queue.process_once()
+            assert _legs()[("meshtastic", "^all")] == want
+
+
+def test_a_queue_row_in_the_radios_memory_is_not_sent_yet(live, queue):
+    queue.register_sender("meshcore", live.mc.queue_send)
+    live._persistent_queue = queue
+    m = _rns_message()
+    with bt.message(m, "rns"):
+        live._bridge_to_meshcore_down(m)
+    queue.process_once()
+    assert _legs() == {("meshcore", "^all"): "queued"}
+    _air(live)
+    assert _legs() == {("meshcore", "^all"): "sent_broadcast"}
+
+
+def test_the_trace_keys_do_not_ride_into_a_notice(live):
+    _from_rns(live, _rns_message("@Bob hello"))
+    _air(live)
+    new = set(live.mc.watched[0]) - {"contact", "origin", "requester"}
+    assert new and all(k.startswith("_dm_") for k in new)
+
+
 def test_a_shed_row_is_charged_to_its_own_message(queue):
     queue._max_queue_size = 1
     queue.register_sender("rns", lambda p: True)
@@ -390,8 +426,11 @@ def test_the_screen_shows_the_real_record(live):
 @pytest.mark.parametrize("doc,want", [
     ({}, "older than per-message"), ({"traces": None}, "could not be read"),
     ({"traces": {"messages": [], "hidden": 0, "write_errors": 0}},
+     "has not said that it traces"),
+    ({"traces": {"messages": [{"ts": float("inf"), "legs": []}]}}, "time unknown"),
+    ({"traces": {"messages": [], "since": 1, "hidden": 0, "write_errors": 0}},
      "No message has been bridged"),
-    ({"traces": {"messages": [], "hidden": 3, "write_errors": 0}},
+    ({"traces": {"messages": [], "since": 1, "hidden": 3, "write_errors": 0}},
      "none can be shown whole"),
     ({"traces": {"messages": [{"legs": [{"state": "new"}]}, 7]}}, "newer than"),
 ])
@@ -403,3 +442,9 @@ def test_the_screen_never_calls_blindness_quiet(doc, want):
 def test_a_stopped_daemon_is_said():
     text = _screen({"traces": {"messages": [], "hidden": 0}}, organ="down")
     assert "not seen running" in " ".join(text.split())
+
+
+def test_the_bridge_loop_announces_that_it_traces(live):
+    live._running = False
+    live._bridge_loop()
+    assert "No message has been bridged" in _screen(dc.get_singleton().snapshot())
