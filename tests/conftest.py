@@ -133,8 +133,14 @@ def _stop_leaked_mqtt_clients():
     yield
     for client in list(_mqtt_started):
         _mqtt_started.discard(client)
-        client.disconnect()
-        client.loop_stop()
+        thread = getattr(client, "_thread", None)
+        if thread is None or not thread.is_alive():
+            continue
+        try:
+            client.disconnect()
+        except Exception:           # a test may have broken it on purpose
+            pass
+        _PahoClient.loop_stop(client)
 
 
 @pytest.fixture(autouse=True)
