@@ -4,8 +4,10 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.5.x   | :white_check_mark: |
-| < 0.5   | :x:                |
+| 0.4.x (current `main`) | :white_check_mark: |
+| older   | :x:                |
+
+MeshAnchor is beta software run from `main`; fixes land on `main`, not on old tags.
 
 ## Reporting a Vulnerability
 
@@ -21,7 +23,7 @@ Please include:
 
 ## Security Measures
 
-MeshAnchor implements the following security measures as of v0.5.4-beta:
+MeshAnchor implements the following security measures:
 
 ### Coding Standards (Linter-Enforced)
 
@@ -101,6 +103,9 @@ how to check and fix it on your box.
 - All SQL uses parameterized queries with `?` placeholders
 
 ## Security Audit History
+
+These audits are from before MeshAnchor split off from MeshForge (2026-04-01), so
+they carry MeshForge's version numbers.
 
 ### v0.5.4-beta (2026-03-02) - Routine Security Review
 
