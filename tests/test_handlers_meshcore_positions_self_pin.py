@@ -61,8 +61,8 @@ def _radio_response(**radio_overrides):
     radio = {
         "node_name": "meshanchorRAK1",
         "public_key": "ab" * 32,
-        "radio_lat": 19.435,
-        "radio_lon": -155.213,
+        "radio_lat": 21.307,
+        "radio_lon": -157.858,
         "radio_freq_mhz": 915.0,
     }
     radio.update(radio_overrides)
@@ -100,8 +100,8 @@ class TestPinSelf:
         store = get_position_store()
         rec = store.get("ab" * 32)
         assert rec is not None
-        assert rec["lat"] == pytest.approx(19.435)
-        assert rec["lon"] == pytest.approx(-155.213)
+        assert rec["lat"] == pytest.approx(21.307)
+        assert rec["lon"] == pytest.approx(-157.858)
         assert rec["name"] == "meshanchorRAK1"
         assert h.ctx.dialog.last_msgbox_title == "Pinned"
 

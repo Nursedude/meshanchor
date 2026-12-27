@@ -27,6 +27,7 @@ Checks:
 - MF025: file-size ratchet — src/ python files over 1,500 lines (frozen 2026-07-13 baseline for the 2 known offenders, which may only shrink; split the file, never raise the cap; ported from MeshForge MF025)
 - MF026: config/state torn-write guard — os.O_TRUNC banned + non-atomic config `open("w")` ratcheted vs a frozen baseline (route through utils.paths.atomic_write_text; ported from MeshForge MF026)
 - MF027: health-check fail-dark guard — check_* except-handler returning HealthResult(healthy=True) with no reason, or None (MA shape of MeshForge MF027; healthy-with-reason convention; build:fix doctrine 2026-07-29)
+- MF031: exact map position (5+ decimals of a degree) in a tracked file, .claude/ included (scripts/position_check.py, byte-locked in both apps; also run on every branch by private_details.yml)
 
 Usage:
     python3 scripts/lint.py [files...]
@@ -750,6 +751,29 @@ def check_context_doc_sizes(repo_root: str = '.') -> List[LintIssue]:
     return issues
 
 
+def check_exact_positions() -> List[LintIssue]:
+    """MF031: no exact map position in any tracked file, .claude/ included
+    (2026-12-26: a home, to the metre, was the example in two screens for a
+    year). The whole index in every mode; delegates to position_check.py.
+    Could not look = an ERROR: the hook shows errors only, and a leak cannot
+    be called back."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    try:
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location(
+            "mf_position_check", os.path.join(script_dir, "position_check.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hits = mod.check(Path(script_dir).parent)
+    except Exception as e:  # noqa: BLE001
+        return [LintIssue("scripts/position_check.py", 0, Severity.ERROR, "MF031",
+                          f"position check could not look: {type(e).__name__}")]
+    return [LintIssue(f, n, Severity.ERROR, "MF031",
+                      "exact map position (5+ decimals): use a public place, 4 decimals "
+                      "at most; a home or a site, 2") for f, n in hits]
+
+
 def check_version_consistency(repo_root: str = '.') -> List[LintIssue]:
     """MF024: the version SSOT must agree with pyproject + README badge/heading.
     Prevents version drift (mirrored from MeshForge, the lead repo). Delegates to
@@ -1153,13 +1177,18 @@ def main():
         # Default: lint src/
         files = get_all_python_files('src')
 
+    # MF031 before the early return: a commit of notes alone can carry a position
+    positions = check_exact_positions()
     if not files:
-        print("No files to lint.")
-        return 0
+        print("No Python files to lint.")
+        for issue in positions:
+            print(issue)
+        return 1 if any(i.severity == Severity.ERROR for i in positions) else 0
 
     # Run linter
     linter = MeshAnchorLinter()
     issues = linter.lint_files(files)
+    issues.extend(positions)
 
     # MF012: doc-size cap (skip in --staged mode — only relevant to whole-repo checks)
     if not args.staged:

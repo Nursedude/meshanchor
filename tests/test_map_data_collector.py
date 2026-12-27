@@ -187,8 +187,8 @@ class TestMeshCoreSelfFeature:
         state = {
             "node_name": "meshanchorRAK1",
             "public_key": "ab" * 32,
-            "radio_lat": 19.435,
-            "radio_lon": -155.213,
+            "radio_lat": 21.307,
+            "radio_lon": -157.858,
             "model": "RAK 4631",
             "fw_build": "19-Apr-2026",
             "source": "radio",
@@ -224,7 +224,7 @@ class TestMeshCoreSelfFeature:
         assert props["pubkey"] == "ab" * 32
         assert props["name"] == "meshanchorRAK1"
         assert props["model"] == "RAK 4631"
-        assert feats[0]["geometry"]["coordinates"] == [-155.213, 19.435]
+        assert feats[0]["geometry"]["coordinates"] == [-157.858, 21.307]
 
     def test_no_self_feature_when_daemon_unreachable(self):
         collector = MapDataCollector(meshtastic_enabled=False, enable_history=False, meshforge_maps_enabled=False)

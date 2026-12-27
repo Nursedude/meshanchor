@@ -70,8 +70,8 @@ SAMPLE_RECORDS = [
         "n": "Sat",
         "t": 1,
         "la": msgpack.Timestamp(1777319000, 0),
-        "lat": 19.4351,
-        "lon": -155.2138,
+        "lat": 21.3071,
+        "lon": -157.8582,
         "p": {"freq": 910.525, "bw": 62.5, "sf": 7, "cr": 5},
     },
     # Invalid coords — should skip
