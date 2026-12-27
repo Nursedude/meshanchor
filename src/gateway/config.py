@@ -335,6 +335,14 @@ class MeshCoreConfig:
     observer_enabled: bool = False
     observer_iata: str = ""
 
+    # The outward leg: the same packets to ONE community CoreScope, on its own
+    # publish-only client (gateway/meshcore_feed.py). OFF by default; the login
+    # is in its own 0600 file, never here.
+    feed_enabled: bool = False
+    feed_host: str = ""
+    feed_port: int = 1883
+    feed_tls: bool = False
+
     # Testing
     simulation_mode: bool = False         # Run without hardware (fake events)
 
@@ -407,7 +415,7 @@ class MeshCoreConfig:
         # never writes it back into gateway.json.
         self._config_errors: Dict[str, str] = {}
         for flag in ("apply_desired_on_connect", "sync_clock_on_connect",
-                     "observer_enabled"):
+                     "observer_enabled", "feed_enabled", "feed_tls"):
             val = getattr(self, flag)
             if not isinstance(val, bool):
                 msg = (f"gateway.json meshcore.{flag}={val!r} is not a JSON boolean "
@@ -415,6 +423,10 @@ class MeshCoreConfig:
                 logging.getLogger(__name__).error(msg)
                 self._config_errors[flag] = msg
                 setattr(self, flag, False)
+        if "feed_tls" in self._config_errors:
+            # A later save writes the False above as if it were meant. Off with
+            # it, so an intended-TLS feed can never come back in clear.
+            self.feed_enabled = False
 
 
 @dataclass

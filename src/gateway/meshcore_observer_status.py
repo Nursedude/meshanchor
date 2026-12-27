@@ -101,6 +101,12 @@ def observer_status_for(bridge: Any) -> Dict[str, Any]:
                 "reason": f"observer_snapshot returned {type(snap).__name__} "
                           f"without a state"}
     out = dict(snap)
+    feed_fn = getattr(handler, "feed_snapshot", None)
+    if callable(feed_fn):
+        try:
+            out["feed"] = feed_fn()
+        except Exception as e:  # the feed never hides the observer's own word
+            out["feed"] = {"state": "unobservable", "reason": _describe_exc(e)}
     try:
         json.dumps(out)
     except Exception as e:  # TypeError, ValueError (cycle), RecursionError
@@ -263,6 +269,8 @@ def _view(doc: Any, *, now: datetime, stale_after_s: float,
         if gb.get("running") is not True or gb.get("alive") is not True:
             faults.append(f"gateway bridge not running (running={gb.get('running')!r}, "
                           f"alive={gb.get('alive')!r}, status={gb.get('status')!r})")
+
+    ctx["faults"] = list(faults)      # the feed's line reads the same facts
 
     # --- the observer's own word, then the verdict --------------------------
     age_for_line = max(0.0, ctx.get("file_age_s", 0.0))

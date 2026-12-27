@@ -39,6 +39,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from .meshcore_feed import open_feed
 from .meshcore_observer import (JOURNAL_DISABLED, JOURNAL_HEALTHY, RUNTIME_STATES,
                                 ObserverWitness, Refused,
                                 build_packet_message, derive_state,
@@ -62,6 +63,37 @@ class MeshCoreObserverMixin:
     _observer_iata = ""
     _observer_setup = None     # (session, setup, error) — ONE atomic record
 
+    # The outward feed (meshcore_feed): one per handler, kept across radio
+    # reconnects, ended by disconnect(). _feed_why says why there is none.
+    _feed = None
+    _feed_why = {"state": "disabled"}
+    _feed_cfg_read = False
+    _feed_offer_errors = 0
+
+    def _ensure_feed(self) -> None:
+        if self._feed_cfg_read:
+            return
+        self._feed_cfg_read = True
+        self._feed, self._feed_why = open_feed(self._observer_cfg())
+
+    def _stop_feed(self) -> None:
+        feed, self._feed, self._feed_cfg_read = self._feed, None, False
+        if feed is not None:
+            feed.stop()
+
+    def feed_snapshot(self) -> Dict[str, Any]:
+        feed = self._feed
+        if feed is not None:
+            out = feed.snapshot()
+        elif self._feed_cfg_read:
+            out = dict(self._feed_why)
+        else:                              # the radio has not connected yet
+            on = getattr(self._observer_cfg(), "feed_enabled", False) is True
+            out = {"state": "not_started" if on else "disabled"}
+        if self._feed_offer_errors:
+            out["offer_errors"] = self._feed_offer_errors
+        return out
+
     def _observer_cfg(self) -> Any:
         return getattr(getattr(self, "config", None), "meshcore", None)
 
@@ -75,6 +107,7 @@ class MeshCoreObserverMixin:
     def _init_observer(self, event_type_cls: Any, publisher: Optional[Any] = None) -> None:
         cfg = self._observer_cfg()
         session = self._meshcore
+        self._ensure_feed()
         if not observer_enabled(cfg):
             # v4 (r4 L3): KEEP this session's subscription + setup record and
             # reset the witness IN PLACE. Its callback drops every packet as
@@ -226,8 +259,15 @@ class MeshCoreObserverMixin:
             self._observer_publisher.publish(result.topic, result.body)
         except Exception as e:  # counted, never raised into the radio loop
             witness.record_publish_failed(result, e)
-            return
-        witness.record_queued(result)
+        else:
+            witness.record_queued(result)
+        # Our own broker first, then the community feed: an append, no I/O.
+        feed = self._feed
+        if feed is not None:
+            try:
+                feed.offer(result.topic, result.body)
+            except Exception:
+                self._feed_offer_errors += 1
 
     def observer_snapshot(self) -> Dict[str, Any]:
         cfg = self._observer_cfg()

@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Community feed (CS-1 outward leg), OFF by default.** The observer can send the
+  packets it hears to one community CoreScope server. It has its own send-only
+  connection, its own on/off and status in the TUI, and its login in its own
+  private file. A server that is down, slow, hostile or refusing never slows the
+  radio, the local broker or the bridge.
+
 ## [0.4.0-beta] - 2026-11-19
 
 182 commits since 0.3.0-beta (to `1ccf730f`). The theme: **a message either arrives or the

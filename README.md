@@ -184,8 +184,11 @@ field-validated as described ([CHANGELOG](CHANGELOG.md#040-beta---2026-11-19)):
   handler reconnects
 - **CS-1 observer** *(OFF by default)* — on-air packets to the local MQTT broker
   for CoreScope; its status line in the TUI never reads healthy when it can't see
+- **Community feed** *(OFF by default)* — the same packets to one community
+  CoreScope server, set up in the TUI (MeshCore > Daemon Control > Community
+  Feed). Send-only: nothing comes back in, and a bad server never slows the mesh
 
-The test suite (live count: `python3 -m pytest tests/ --co -q`) spans <!--STAT:testfiles-->473<!--/STAT--> test files.
+The test suite (live count: `python3 -m pytest tests/ --co -q`) spans <!--STAT:testfiles-->475<!--/STAT--> test files.
 
 **Full inventory, with proven vs. unvalidated called out:
 [docs/capabilities.md](docs/capabilities.md)**

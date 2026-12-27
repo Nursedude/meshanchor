@@ -18,8 +18,10 @@ from __future__ import annotations
 
 from backend import clear_screen
 
+from handlers._meshcore_feed_menu import MeshCoreFeedMenuMixin
 
-class MeshCoreDaemonMixin:
+
+class MeshCoreDaemonMixin(MeshCoreFeedMenuMixin):
     """Mixin: meshanchor-daemon.service status, lifecycle, journal."""
 
     # ─────────────────────────────────────────────────────────────────
@@ -40,6 +42,7 @@ class MeshCoreDaemonMixin:
             choices = [
                 ("status", "Service Status      systemctl is-active + show"),
                 ("observer", "CS-1 Observer       witness (daemon_status.json)"),
+                ("feed", "Community Feed      share what our radio hears (CoreScope)"),
                 ("start", "Start               sudo systemctl start"),
                 ("stop", "Stop                sudo systemctl stop (kills chat)"),
                 ("restart", "Restart             sudo systemctl restart"),
@@ -57,6 +60,7 @@ class MeshCoreDaemonMixin:
             dispatch = {
                 "status": self._daemon_show_status,
                 "observer": self._daemon_show_observer,
+                "feed": self._meshcore_feed_menu,
                 "start": self._daemon_start,
                 "stop": self._daemon_stop,
                 "restart": self._daemon_restart,

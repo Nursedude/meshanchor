@@ -970,6 +970,7 @@ class MeshCoreHandler(MeshCoreRadioOpsMixin, MeshCoreDmAckMixin, MeshCoreOracleM
 
     def disconnect(self) -> None:
         """Disconnect from MeshCore companion radio."""
+        self._stop_feed()
         session = self._meshcore
         if self._meshcore and self._loop:
             try:
