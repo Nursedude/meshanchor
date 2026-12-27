@@ -78,6 +78,9 @@ class TestPacketOrigin:
         mf = pathlib.Path("/opt/meshforge/src/gateway/wire_ids.py")
         if not mf.exists():
             pytest.skip("no MeshForge checkout on this box")
+        if pathlib.Path(__file__).resolve().parents[1] != pathlib.Path("/opt/meshanchor"):
+            # a job copy on a worker: the MeshForge beside it can be days old
+            pytest.skip("not the dev seat: the checkout beside this copy is not its twin")
         assert pathlib.Path(w.__file__).read_bytes() == mf.read_bytes()
 
 
