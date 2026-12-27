@@ -67,6 +67,11 @@ radio operators, and emergency comms planners.
 > **not** the same claim as sustained concurrent 3-way traffic, which remains
 > unproven.
 >
+> Added 2026-12-26: the **community feed** — the canonical NOC's radio is an
+> observer on [Hawaii's CoreScope](https://corescope.hawaiimesh.net), the first
+> to hear our solar repeater directly. The server acknowledged its first packet
+> that night and lists the radio. One evening so far, not a soak.
+>
 > **Not yet validated:** coverage maps with live GPS position data; sustained
 > 3-way (MeshCore ↔ Meshtastic ↔ RNS) *concurrent* traffic (the tri-bridge
 > tests are mock-only); and the `repliable_contacts` capture path — the live
@@ -184,7 +189,7 @@ field-validated as described ([CHANGELOG](CHANGELOG.md#040-beta---2026-11-19)):
   handler reconnects
 - **CS-1 observer** *(OFF by default)* — on-air packets to the local MQTT broker
   for CoreScope; its status line in the TUI never reads healthy when it can't see
-- **Community feed** *(OFF by default)* — the same packets to one community
+- **Community feed** *(OFF by default; first live run 2026-12-26)* — the same packets to one community
   CoreScope server, set up in the TUI (MeshCore > Daemon Control > Community
   Feed). Send-only: nothing comes back in, and a bad server never slows the mesh
 
