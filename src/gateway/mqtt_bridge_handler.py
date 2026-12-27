@@ -794,6 +794,11 @@ class MQTTBridgeHandler(BaseMessageHandler):
         """
         message = self._truncate_if_needed(message, destination=destination)
 
+        # An id that cannot be read must not become "everyone".
+        if (destination and destination != "^all"
+                and self._node_id_to_num(destination) is None):
+            return False
+
         # Try HTTP protobuf first (preferred — no TCP contention, no subprocess)
         if self._send_via_http_protobuf(message, destination, channel,
                                         msg_id=msg_id, record_sent=record_sent,

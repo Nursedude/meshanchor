@@ -25,6 +25,7 @@ import sys
 import time
 import socket
 import logging
+import shlex
 import subprocess
 import threading
 from dataclasses import dataclass, field, replace
@@ -45,6 +46,7 @@ from utils.service_check import (
     ServiceState as _CheckState,
     unit_boot_history,
 )
+from utils.pip_install import RNS_INSTALL_CMD
 
 from core.startup_hold import hold_decision, hold_summary
 
@@ -65,6 +67,10 @@ class ServiceState(Enum):
     FAILED = "failed"
     NOT_INSTALLED = "not_installed"
     NOT_NEEDED = "not_needed"  # For usb-direct mode where no daemon runs
+
+
+#: rnsd is installed from requirements/rns.txt, never as stock `rns`.
+PINNED_RNS_INSTALL = shlex.split(RNS_INSTALL_CMD)
 
 
 @dataclass
@@ -129,7 +135,7 @@ class ServiceOrchestrator:
             # rnstatus -s fails on fresh installs before interfaces are configured.
             startup_delay=3,
             required=True,
-            install_command=['pipx', 'install', 'rns'],
+            install_command=PINNED_RNS_INSTALL,
             dependencies=['meshtasticd'],  # Start after meshtasticd
             shared=True,  # Shared @rns host — don't stop on our shutdown
         ),
@@ -1109,7 +1115,7 @@ class ServiceOrchestrator:
         """Get actionable install command for a missing service."""
         hints = {
             'meshtasticd': 'sudo apt install meshtasticd (add repo first: see meshanchor docs)',
-            'rnsd': 'pipx install rns && sudo systemctl enable rnsd',
+            'rnsd': f'{RNS_INSTALL_CMD} && sudo systemctl enable rnsd',
             'mosquitto': 'sudo apt install mosquitto',
         }
         return hints.get(service_name, f'Install {service_name}')
@@ -1279,6 +1285,14 @@ class ServiceOrchestrator:
                             apt_ok, apt_out = run_apt_install_command(cmd)
                             if not apt_ok:
                                 logger.error(f"Failed to install {name}: {apt_out[-500:]}")
+                                success = False
+                            continue
+
+                        if cmd is PINNED_RNS_INSTALL:
+                            from utils.pip_install import install_pinned_rns
+                            pip_result = install_pinned_rns()
+                            if not pip_result.ok:
+                                logger.error(f"Failed to install {name}: {pip_result.detail}")
                                 success = False
                             continue
 

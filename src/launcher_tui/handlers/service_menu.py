@@ -41,6 +41,7 @@ from utils._service_iptables import (
 # Sudo-safe home directory — first-party, always available (MF001)
 from utils.paths import get_real_user_home
 from utils.meshtastic_info import parse_primary_channel_name
+from utils.pip_install import RNS_INSTALL_CMD
 
 # Import RNS identity helpers
 # commands.rns is imported where used: at module level it pulls the RNS
@@ -885,7 +886,7 @@ class ServiceMenuHandler(BaseHandler):
         rnsd_path = shutil.which('rnsd')
         if not rnsd_path:
             print("\033[0;31mError:\033[0m rnsd not found in PATH.")
-            print("Install Reticulum: pip install rns")
+            print(f"Install Reticulum: {RNS_INSTALL_CMD}")
             return False
 
         try:

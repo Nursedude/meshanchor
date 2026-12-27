@@ -24,6 +24,7 @@ from utils.rnsd_restart_order import (
     ClientHold, hold_rns_clients, instance_name, listener_owners,
     ordered_restart_rnsd, release_rns_clients, show_unit, terminate_pid,
 )
+from utils.pip_install import RNS_INSTALL_CMD
 from ._rns_interface_mgr import find_blocking_interfaces, disable_interfaces_in_config
 
 logger = logging.getLogger(__name__)
@@ -232,7 +233,7 @@ def validate_rnsd_service_file() -> bool:
         print(f"  NOT fixed: {what}")
     if any("No rnsd binary" in what for what in left):
         print("  Checked: /opt/meshanchor/venv/bin/rnsd, PATH, /usr/local/bin/rnsd")
-        print("  Install RNS: pip install rns")
+        print(f"  Install RNS: {RNS_INSTALL_CMD}")
     if not found:
         if not left:
             print("  Service file: OK")

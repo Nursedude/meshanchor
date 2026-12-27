@@ -55,6 +55,7 @@ from utils.paths import get_real_user_home
 
 # Import event bus for node update events
 from utils.event_bus import emit_node_update
+from utils.pip_install import RNS_INSTALL_CMD
 
 
 
@@ -221,7 +222,7 @@ class UnifiedNodeTracker:
         RNS, _has_rns = safe_import('RNS')
         if not _has_rns:
             logger.info("RNS module not installed. To enable RNS node discovery:")
-            logger.info("  1. Install RNS: pipx install rns")
+            logger.info(f"  1. Install RNS: {RNS_INSTALL_CMD}")
             logger.info("  2. Start rnsd: sudo systemctl start rnsd")
             logger.info("  3. Restart MeshAnchor")
             return

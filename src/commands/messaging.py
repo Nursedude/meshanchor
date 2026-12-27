@@ -277,7 +277,7 @@ def send_message(
     content: str,
     destination: Optional[str] = None,
     network: str = "auto",
-    channel: int = 0,
+    channel: Optional[int] = None,
     high_reliability: bool = False
 ) -> CommandResult:
     """
@@ -285,9 +285,10 @@ def send_message(
 
     Args:
         content: Message text
-        destination: Node ID (!abcd1234) or RNS hash, None for broadcast
+        destination: Node ID (!abcd1234), RNS hash, or ^all for everyone. Required.
         network: "meshcore", "meshtastic", "rns", or "auto"
-        channel: Channel number (0 = DM, 1+ = public channels)
+        channel: Channel slot for ^all, used as given. Omitted: slot 0 through
+            the gateway, slot 1 sent directly.
         high_reliability: Use max hops (7) for difficult paths or emergency
 
     Returns:
@@ -313,6 +314,15 @@ def send_message(
     if not content.strip():
         return CommandResult.fail("Message cannot be only whitespace")
 
+    from gateway.wire_ids import send_target
+    node, problem = send_target(destination)
+    if isinstance(destination, str):
+        destination = destination.strip()
+    if not destination or not isinstance(destination, str):
+        return CommandResult.fail(problem)
+    if node is None and problem is None:
+        destination = None              # everyone, asked for by name
+
     # Determine network if auto. MeshCore is primary, so broadcast +
     # other-shaped destinations route there first; explicit Meshtastic
     # / RNS destination shapes still route to their native stacks.
@@ -331,6 +341,13 @@ def send_message(
                 network = "meshcore"
             else:
                 network = "meshtastic"
+
+    if network == "meshtastic" and destination is not None:
+        if problem:
+            return CommandResult.fail(problem)
+        destination = node
+    direct_slot = 1 if channel is None else channel
+    channel = channel or 0
 
     # Chunk message if needed. Meshtastic by BYTES, to the destination's
     # single-packet budget (bridge matrix F18; a DM's is smaller, F17) — the
@@ -406,7 +423,7 @@ def send_message(
                 try:
                     for chunk in chunks:
                         # Use send_dm for direct messages, send_broadcast for channels
-                        if destination and destination != '!ffffffff':
+                        if destination:
                             result = cmd_meshtastic.send_dm(
                                 text=chunk,
                                 dest=destination,
@@ -416,7 +433,7 @@ def send_message(
                         else:
                             result = cmd_meshtastic.send_broadcast(
                                 text=chunk,
-                                channel_index=channel if channel > 0 else 1,
+                                channel_index=direct_slot,
                                 hop_limit=7 if high_reliability else 3
                             )
                         if not result.success:

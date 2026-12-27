@@ -21,6 +21,7 @@ from enum import Enum
 from typing import List, Optional
 
 from utils.paths import get_real_user_home
+from utils.pip_install import RNS_INSTALL_CMD
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +346,7 @@ def run_rnstatus(timeout_s: float = 15.0) -> RNSStatus:
     if not rnstatus_path:
         logger.warning("rnstatus binary not found")
         return RNSStatus(
-            parse_error="rnstatus binary not found. Install RNS: pip install rns"
+            parse_error=f"rnstatus binary not found. Install RNS: {RNS_INSTALL_CMD}"
         )
 
     started = time.monotonic()

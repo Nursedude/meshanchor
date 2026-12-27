@@ -22,6 +22,7 @@ import subprocess
 
 from handler_protocol import BaseHandler
 from backend import clear_screen
+from utils.pip_install import RNS_INSTALL_CMD
 # commands.rns is imported where used: at module level it pulls the RNS
 # library (~180 ms) into TUI startup.
 
@@ -186,7 +187,7 @@ class RNSToolsHandler(BaseHandler):
             return -1
         except FileNotFoundError:
             print(f"\n  Command not found: {cmd[0]}")
-            print("  Install RNS: sudo pip3 install --break-system-packages rns")
+            print(f"  Install RNS: {RNS_INSTALL_CMD}")
             return -1
         except (subprocess.SubprocessError, OSError) as e:
             print(f"\n  Failed to run: {e}")

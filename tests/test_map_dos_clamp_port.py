@@ -86,7 +86,7 @@ class TestSendMessageDestinationClamp:
         h._serve_json = lambda payload, status=200: cap.update(status=status, payload=payload)
         h._handle_send_message()
         assert cap["status"] == 400
-        assert "out of range" in cap["payload"].get("error", "")
+        assert "not a destination" in cap["payload"].get("error", "").lower()
 
 
 class TestStaticHtmlPathTraversal:

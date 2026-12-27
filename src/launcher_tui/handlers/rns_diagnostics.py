@@ -31,6 +31,7 @@ from utils.service_check import (
     daemon_reload, enable_service, get_udp_port_owner,
 )
 from utils.config_drift import detect_rnsd_config_drift
+from utils.pip_install import RNS_INSTALL_CMD
 
 # Error patterns indicating RNS shared instance connectivity failure.
 # Used in _run_rns_tool() for both initial detection and retry validation.
@@ -577,7 +578,7 @@ class RNSDiagnosticsHandler(BaseHandler):
                         print(f"\n{tool_name} reported an error. Check: sudo journalctl -u rnsd -n 10")
         except FileNotFoundError:
             print(f"\n{tool_name} not found. Is RNS installed?")
-            print("Install: pipx install rns")
+            print(f"Install: {RNS_INSTALL_CMD}")
         except subprocess.TimeoutExpired:
             print(f"\n{tool_name} timed out. RNS may be unresponsive.")
             print("Try restarting rnsd: sudo systemctl restart rnsd")

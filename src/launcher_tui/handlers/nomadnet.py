@@ -12,7 +12,7 @@ mode to serve pages and propagate LXMF messages.
 Config directory resolution (mirrors NomadNet upstream):
   /etc/nomadnetwork  ->  ~/.config/nomadnetwork  ->  ~/.nomadnetwork
 
-Requires:  pipx install nomadnet   (pulls in rns + lxmf automatically)
+Requires:  NomadNet (scripts/install_nomadnet.sh)
 
 Converted from nomadnet_client_mixin.py as part of the mixin-to-registry migration (Batch 8).
 """
@@ -1251,8 +1251,8 @@ class NomadNetHandler(
             self.ctx.dialog.msgbox("Error", f"Failed to update config:\n{e}")
 
     # Install/upgrade utilities provided by NomadNetInstallUtilsMixin:
-    #   _install_nomadnet, _find_pipx, _upgrade_nomadnet,
-    #   _get_rns_version_info, _is_nomadnet_installed,
+    #   _install_nomadnet,
+    #   _is_nomadnet_installed,
     #   _setup_nomadnet_shared_instance, _is_nomadnet_running,
     #   _find_nomadnet_binary, _get_nomadnet_config_path,
     #   _create_nomadnet_wrapper, _get_wrapper_command
