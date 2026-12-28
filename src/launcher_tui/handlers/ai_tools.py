@@ -706,7 +706,7 @@ class AIToolsHandler(BaseHandler):
                 # Format results for display
                 result_lines = [f"QUERY: {query}", ""]
 
-                for i, result in enumerate(results[:3], 1):
+                for i, (result, _score) in enumerate(results[:3], 1):
                     result_lines.append(f"--- Result {i}: {result.title} ---")
                     # Truncate content for dialog display
                     content = result.content.strip()

@@ -27,6 +27,7 @@ Usage:
 """
 
 import logging
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional, Dict, Any, List
 from dataclasses import dataclass, field
@@ -278,7 +279,7 @@ def get_space_weather() -> CommandResult:
         - a_index: A index (daily average)
         - xray_flux: X-ray flux class (A/B/C/M/X)
         - geomag_storm: Geomagnetic storm level
-        - band_conditions: Per-band HF condition assessment
+        - band_conditions: Per-band HF condition assessment; empty without SFI or Kp
         - source: Data source used
     """
     if not _HAS_SPACE_WEATHER:
@@ -301,15 +302,21 @@ def get_space_weather() -> CommandResult:
             error="No space weather source answered (sources_answered=0)",
         )
 
+    # The estimate needs both; a missing one would score as a real reading
+    # (same rule as get_band_conditions).
+    bands = {} if data.solar_flux is None or data.k_index is None else {
+        k: v.value for k, v in data.band_conditions.items()}
     result_data = {
         'solar_flux': data.solar_flux,
+        'solar_flux_time': data.solar_flux_time,
         'sunspot_number': data.sunspot_number,
         'k_index': data.k_index,
+        'k_index_time': data.k_index_time.isoformat() if data.k_index_time else None,
         'a_index': data.a_index,
         'xray_flux': data.xray_flux,
         'xray_class': data.xray_class,
         'geomag_storm': data.geomag_storm.value,
-        'band_conditions': {k: v.value for k, v in data.band_conditions.items()},
+        'band_conditions': bands,
         'source': 'NOAA SWPC',
         'updated': data.updated.isoformat() if data.updated else None,
     }
@@ -393,10 +400,12 @@ def get_band_conditions() -> CommandResult:
 
 
 def get_alerts() -> CommandResult:
-    """Get active space weather alerts from NOAA.
+    """The latest space weather messages NOAA issued, newest first.
+
+    The feed is a log of what was issued, so a message here may be over.
 
     Returns:
-        CommandResult with list of active alerts
+        CommandResult with the messages
     """
     import urllib.request
     import json
@@ -720,22 +729,22 @@ def _fetch_pskreporter_data() -> Optional[Dict[str, Any]]:
 # ==================== Standalone: DX Cluster (Telnet) ====================
 
 def get_dx_spots_telnet(
-    server: str = "dxc.nc7j.com",
-    port: int = 7373,
-    callsign: str = "N0CALL",
+    server: str = "telnet.reversebeacon.net",
+    port: int = 7000,
+    callsign: str = "",
     max_spots: int = 20,
     timeout: int = 15,
 ) -> CommandResult:
     """Get DX cluster spots via direct telnet connection.
 
-    Bypasses HamClock — connects directly to a DX Spider cluster node.
-    Common public DX clusters:
-        dxc.nc7j.com:7373, telnet.reversebeacon.net:7000
+    Bypasses HamClock. The default is the Reverse Beacon Network: automatic
+    receivers reporting CW and RTTY stations as they hear them. A cluster such
+    as dxc.nc7j.com:7373 hangs up on a login that is not a real callsign.
 
     Args:
         server: DX cluster hostname
         port: DX cluster port
-        callsign: Login callsign (some clusters require a valid call)
+        callsign: The user's own callsign, used as the login
         max_spots: Maximum spots to collect
         timeout: Connection timeout in seconds
 
@@ -744,7 +753,11 @@ def get_dx_spots_telnet(
     """
     import socket
 
+    if not callsign:
+        return CommandResult.fail("A callsign is needed to log in to a DX server")
+
     spots = []
+    closed = False
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(timeout)
@@ -752,7 +765,7 @@ def get_dx_spots_telnet(
 
         # Read login prompt and send callsign
         data = sock.recv(4096).decode('utf-8', errors='replace')
-        sock.sendall(f"{callsign}\n".encode('utf-8'))
+        sock.sendall(f"{callsign}\r\n".encode('utf-8'))
 
         # Collect spot data
         buffer = ""
@@ -762,6 +775,7 @@ def get_dx_spots_telnet(
             try:
                 chunk = sock.recv(4096).decode('utf-8', errors='replace')
                 if not chunk:
+                    closed = True
                     break
                 buffer += chunk
                 lines = buffer.split('\n')
@@ -773,7 +787,8 @@ def get_dx_spots_telnet(
             except socket.timeout:
                 break
 
-        sock.sendall(b"bye\n")
+        if not closed:
+            sock.sendall(b"bye\r\n")
         sock.close()
 
     except socket.timeout:
@@ -796,8 +811,12 @@ def get_dx_spots_telnet(
         if not spots:
             return CommandResult.fail(f"DX cluster error: {e}")
 
+    if not spots and closed:
+        return CommandResult.fail(
+            f"{server} closed the connection before sending any spot. "
+            f"It may not accept the login {callsign}.")
     if not spots:
-        return CommandResult.fail("No DX spots received")
+        return CommandResult.fail(f"{server} sent no spots in {timeout} seconds")
 
     return CommandResult.ok(
         f"{len(spots)} DX spots from {server}",
@@ -835,149 +854,89 @@ def _parse_dx_spot(line: str) -> Dict[str, Any]:
     return spot
 
 
-# ==================== Standalone: VOACAP Online ====================
-
-def get_voacap_online(
-    tx_lat: float = 0.0,
-    tx_lon: float = 0.0,
-    rx_lat: float = 0.0,
-    rx_lon: float = 0.0,
-    timeout: int = 15,
-) -> CommandResult:
-    """Get VOACAP propagation prediction from VOACAP online service.
-
-    Uses the public VOACAP point-to-point prediction service.
-    Independent of HamClock — works standalone.
-
-    Args:
-        tx_lat: Transmitter latitude
-        tx_lon: Transmitter longitude
-        rx_lat: Receiver latitude
-        rx_lon: Receiver longitude
-        timeout: Request timeout
-
-    Returns:
-        CommandResult with band reliability predictions
-    """
-    import urllib.request
-    import json
-
-    if tx_lat == 0 and tx_lon == 0 and rx_lat == 0 and rx_lon == 0:
-        return CommandResult.fail(
-            "Coordinates required for VOACAP prediction",
-            data={'hint': 'Provide TX and RX lat/lon coordinates'}
-        )
-
-    # VOACAP online API (public, no auth required)
-    url = (
-        f"https://www.voacap.com/prediction.json"
-        f"?tx_lat={tx_lat}&tx_lon={tx_lon}"
-        f"&rx_lat={rx_lat}&rx_lon={rx_lon}"
-        f"&mode=SSB&power=100"
-    )
-
-    try:
-        req = urllib.request.Request(url)
-        req.add_header('User-Agent', 'MeshAnchor/1.0')
-
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            data = json.loads(response.read().decode('utf-8'))
-
-        bands = {}
-        if isinstance(data, dict):
-            for key, value in data.items():
-                if 'm' in key.lower() or key.isdigit():
-                    bands[key] = value
-
-        return CommandResult.ok(
-            f"VOACAP prediction: {len(bands)} bands",
-            data={
-                'bands': bands,
-                'tx': {'lat': tx_lat, 'lon': tx_lon},
-                'rx': {'lat': rx_lat, 'lon': rx_lon},
-                'source': 'VOACAP Online',
-                'raw': data,
-            }
-        )
-    except Exception as e:
-        return CommandResult.fail(
-            f"VOACAP online error: {e}",
-            data={'hint': 'Check internet connectivity'}
-        )
-
-
 # ==================== Standalone: Ionosonde Data (prop.kc2g.com) ====================
 
+# Stations report every 5 to 15 minutes; the service also lists ones silent for years.
+IONOSONDE_MAX_AGE_MIN = 120
+_IONOSONDE_MAX_AHEAD_MIN = 15
+
+
 def get_ionosonde_data(timeout: int = 15) -> CommandResult:
-    """Get real-time ionosonde data from prop.kc2g.com.
+    """Current ionosonde readings from prop.kc2g.com: foF2 and MUF, measured.
 
-    Provides critical frequency (foF2) and Maximum Usable Frequency (MUF)
-    data from ionosonde stations. This is real measured ionospheric data,
-    not modeled predictions.
-
-    Args:
-        timeout: Request timeout
+    Only stations heard within IONOSONDE_MAX_AGE_MIN count as current. There is
+    no worldwide average: day and night stations averaged describe no real path.
 
     Returns:
-        CommandResult with ionosonde measurements
+        CommandResult with 'stations' (newest first), 'count' and 'total'
     """
     import urllib.request
     import json
 
-    url = "https://prop.kc2g.com/api/stations.json"
+    from utils._bounded_read import bounded_read
 
     try:
-        req = urllib.request.Request(url)
+        req = urllib.request.Request("https://prop.kc2g.com/api/stations.json")
         req.add_header('User-Agent', 'MeshAnchor/1.0')
-
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            data = json.loads(response.read().decode('utf-8'))
-
-        if not data:
+            data = json.loads(bounded_read(response, timeout * 2).decode('utf-8'))
+        if not isinstance(data, list) or not data:
             return CommandResult.fail("No ionosonde data available")
 
+        now = datetime.now(timezone.utc)
         stations = []
-        for station in data[:30]:  # Limit to 30 stations
-            entry: Dict[str, Any] = {
-                'name': station.get('name', ''),
-                'lat': station.get('lat'),
-                'lon': station.get('lon'),
-            }
-            if 'fof2' in station:
-                entry['fof2'] = station['fof2']
-            if 'muf' in station:
-                entry['muf'] = station['muf']
-            if 'hmf2' in station:
-                entry['hmf2'] = station['hmf2']
-            stations.append(entry)
-
-        # Calculate averages for summary
-        fof2_values = [s['fof2'] for s in stations if s.get('fof2')]
-        muf_values = [s['muf'] for s in stations if s.get('muf')]
-        avg_fof2 = sum(fof2_values) / len(fof2_values) if fof2_values else None
-        avg_muf = sum(muf_values) / len(muf_values) if muf_values else None
-
-        summary_parts = []
-        if avg_fof2:
-            summary_parts.append(f"foF2={avg_fof2:.1f}MHz")
-        if avg_muf:
-            summary_parts.append(f"MUF={avg_muf:.1f}MHz")
-
-        return CommandResult.ok(
-            f"Ionosonde: {len(stations)} stations ({', '.join(summary_parts)})",
-            data={
-                'stations': stations,
-                'count': len(stations),
-                'avg_fof2': avg_fof2,
-                'avg_muf': avg_muf,
-                'source': 'prop.kc2g.com',
-            }
-        )
+        for row in data:
+            age = _ionosonde_age_min(row, now)
+            if age is None or not -_IONOSONDE_MAX_AHEAD_MIN <= age <= IONOSONDE_MAX_AGE_MIN:
+                continue
+            where = row.get('station') or {}
+            stations.append({
+                'name': ''.join(c for c in str(where.get('name') or '') if c.isprintable()),
+                'lat': where.get('latitude'),
+                'lon': where.get('longitude'),
+                'fof2': _number(row.get('fof2')),
+                'muf': _number(row.get('mufd')),
+                'hmf2': _number(row.get('hmf2')),
+                'age_min': max(0, round(age)),
+            })
     except Exception as e:
         return CommandResult.fail(
             f"Ionosonde data error: {e}",
             data={'hint': 'Check internet connectivity'}
         )
+
+    hours = IONOSONDE_MAX_AGE_MIN // 60
+    if not stations:
+        return CommandResult.fail(
+            f"None of {len(data)} station(s) reported in the last {hours} hours, "
+            "by this box's clock. If that clock is wrong, this is too."
+        )
+    stations.sort(key=lambda s: s['age_min'])
+    return CommandResult.ok(
+        f"Ionosonde: {len(stations)} of {len(data)} stations reported in the last {hours} hours",
+        data={
+            'stations': stations,
+            'count': len(stations),
+            'total': len(data),
+            'source': 'prop.kc2g.com',
+        }
+    )
+
+
+def _number(value: Any) -> Optional[float]:
+    """The value if it is a number, else None (absent, text)."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _ionosonde_age_min(row: Any, now: datetime) -> Optional[float]:
+    """Minutes since this station reported (UTC), or None when it does not say."""
+    try:
+        heard = datetime.fromisoformat(row['time'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if heard.tzinfo is None:
+        heard = heard.replace(tzinfo=timezone.utc)
+    return (now - heard).total_seconds() / 60
 
 
 # ==================== Standalone: CelesTrak TLE (Satellites) ====================

@@ -156,6 +156,26 @@ _CHANNEL_HELP = ("Meshtastic channel to subscribe to (must match your radio):\n\
                  "  +          = every channel (local broker)")
 
 
+def _any_reading(node, *names) -> bool:
+    """True when any of these was reported; 0 is a reading."""
+    return any(getattr(node, n) is not None for n in names)
+
+
+def _saved_age(props) -> str:
+    """How long ago a saved node was heard, as of NOW. The file's own
+    last_seen text ("17s ago") was true only when it was written."""
+    heard = props.get("last_heard")
+    if isinstance(heard, bool) or not isinstance(heard, (int, float)):
+        return "time unknown"
+    s = time.time() - heard
+    if not (heard > 0 and s >= 0):   # also refuses NaN
+        return "time unknown"
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if s >= size:
+            return f"{int(s / size)}{unit} ago"
+    return f"{int(s)}s ago"
+
+
 class MQTTHandler(BaseHandler):
     """TUI handler for MQTT monitoring and subscriber control."""
 
@@ -451,6 +471,8 @@ class MQTTHandler(BaseHandler):
             lines.append(f"Status: {'Connected' if connected else 'Disconnected'}")
 
             stats = self._mqtt_subscriber.get_stats()
+            if stats.get("connect_refused"):
+                lines.append(f"The broker refused: {stats['connect_refused']}")
             lines.append(f"Nodes discovered: {stats.get('node_count', 0)}")
             lines.append(f"Messages received: {stats.get('messages_received', 0)}")
 
@@ -522,9 +544,12 @@ class MQTTHandler(BaseHandler):
                     "Data is automatically cached for map display."
                 )
             else:
+                refused = self._mqtt_subscriber.get_stats().get("connect_refused")
                 self.ctx.dialog.msgbox(
                     "Connection Issue",
-                    "MQTT subscriber started but connection may be pending.\n\n"
+                    (f"The broker refused the connection: {refused}.\n"
+                     "It keeps trying.\n\n" if refused else
+                     "MQTT subscriber started but connection may be pending.\n\n") +
                     "Check your network and broker settings."
                 )
 
@@ -677,7 +702,7 @@ class MQTTHandler(BaseHandler):
 
             elif choice == "auth":
                 username = self.ctx.dialog.inputbox(
-                    "Username", "Enter MQTT username (blank for anonymous):",
+                    "Username", "Enter MQTT username (blank = anonymous, or the\npublic guest login on the public broker):",
                     init=config.get('username', ''))
                 if username is not None:
                     config['username'] = username or ""
@@ -720,6 +745,7 @@ class MQTTHandler(BaseHandler):
     def _show_mqtt_nodes(self):
         """Show nodes discovered via MQTT."""
         nodes = []
+        prompt = "Select a node for details, or Back to exit:"
         if self._mqtt_subscriber:
             nodes = self._mqtt_subscriber.get_nodes()
 
@@ -727,6 +753,7 @@ class MQTTHandler(BaseHandler):
             cache_data = self._load_mqtt_cache()
             if cache_data:
                 nodes = cache_data
+                prompt = "Nodes saved earlier, not live. " + prompt
             else:
                 self.ctx.dialog.msgbox(
                     "No Nodes",
@@ -751,7 +778,7 @@ class MQTTHandler(BaseHandler):
             elif isinstance(node, dict):
                 props = node.get('properties', node)
                 name = props.get('name', props.get('id', f'Node {i}'))
-                last_seen = props.get('last_seen', 'cached')
+                last_seen = _saved_age(props)
                 health_ind = ""
             else:
                 name = f'Node {i}'
@@ -766,7 +793,7 @@ class MQTTHandler(BaseHandler):
         while True:
             selected = self.ctx.dialog.menu(
                 f"MQTT Nodes ({len(nodes)})",
-                "Select a node for details, or Back to exit:",
+                prompt,
                 choices
             )
 
@@ -819,57 +846,54 @@ class MQTTHandler(BaseHandler):
                     lines.append(f"  Body Temp:  {node.body_temperature:.1f}C")
                 lines.append("")
 
-            has_device = node.battery_level or node.voltage
-            has_channel = node.channel_utilization or node.air_util_tx
-            if has_device or has_channel:
+            if node.voltage or _any_reading(
+                    node, "battery_level", "channel_utilization", "air_util_tx"):
                 lines.append("DEVICE TELEMETRY:")
                 lines.append("-" * 50)
-                if node.battery_level:
+                if node.battery_level is not None:
                     lines.append(f"  Battery:    {battery_text(node.battery_level)}")
-                if node.voltage:
+                if node.voltage:   # firmware sends 0 for "not measured"
                     lines.append(f"  Voltage:    {node.voltage:.2f}V")
-                if node.channel_utilization:
+                if node.channel_utilization is not None:
                     chutil = node.channel_utilization
                     warn = " [!]" if chutil > 25 else ""
                     lines.append(f"  ChUtil:     {chutil:.1f}%{warn}")
-                if node.air_util_tx:
+                if node.air_util_tx is not None:
                     airutil = node.air_util_tx
                     warn = " [!]" if airutil > 7 else ""
                     lines.append(f"  AirUtilTX:  {airutil:.1f}%{warn}")
                 lines.append("")
 
-            has_env = node.temperature or node.humidity or node.pressure
-            if has_env:
+            if _any_reading(node, "temperature", "humidity", "pressure"):
                 lines.append("ENVIRONMENT:")
                 lines.append("-" * 50)
-                if node.temperature:
+                if node.temperature is not None:
                     lines.append(f"  Temperature: {node.temperature:.1f}C")
-                if node.humidity:
+                if node.humidity is not None:
                     lines.append(f"  Humidity:    {node.humidity:.0f}%")
-                if node.pressure:
+                if node.pressure is not None:
                     lines.append(f"  Pressure:    {node.pressure:.0f} hPa")
                 lines.append("")
 
-            has_aq = node.pm25_standard or node.co2 or node.iaq
-            if has_aq:
+            if _any_reading(node, "pm25_standard", "pm10_standard", "co2", "iaq"):
                 lines.append("AIR QUALITY:")
                 lines.append("-" * 50)
-                if node.pm25_standard:
+                if node.pm25_standard is not None:
                     lines.append(f"  PM2.5:      {node.pm25_standard} ug/m3")
-                if node.pm10_standard:
+                if node.pm10_standard is not None:
                     lines.append(f"  PM10:       {node.pm10_standard} ug/m3")
-                if node.co2:
+                if node.co2 is not None:
                     lines.append(f"  CO2:        {node.co2} ppm")
-                if node.iaq:
+                if node.iaq is not None:
                     lines.append(f"  IAQ Index:  {node.iaq}")
                 lines.append("")
 
-            if node.snr or node.rssi:
+            if _any_reading(node, "snr", "rssi", "hops_away"):
                 lines.append("SIGNAL QUALITY:")
                 lines.append("-" * 50)
-                if node.snr:
+                if node.snr is not None:
                     lines.append(f"  SNR:        {node.snr:.1f} dB")
-                if node.rssi:
+                if node.rssi is not None:
                     lines.append(f"  RSSI:       {node.rssi} dBm")
                 if node.hops_away is not None:
                     lines.append(f"  Hops:       {node.hops_away}")
@@ -897,7 +921,7 @@ class MQTTHandler(BaseHandler):
             lines.append(f"NODE: {props.get('id', 'Unknown')}")
             lines.append("=" * 50)
             lines.append(f"Name: {props.get('name', 'Unknown')}")
-            lines.append(f"Last Seen: {props.get('last_seen', 'Unknown')}")
+            lines.append(f"Last heard: {_saved_age(props)} (saved, not live)")
 
         self.ctx.dialog.msgbox("Node Details", "\n".join(lines))
 
@@ -1081,7 +1105,7 @@ class MQTTHandler(BaseHandler):
             return
 
         username = self.ctx.dialog.inputbox(
-            "Username", "MQTT username (blank for anonymous):",
+            "Username", "MQTT username (blank = anonymous, or the\npublic guest login on the public broker):",
             init=config.get('username', ''))
 
         password = blank_secret(self.ctx.dialog.passwordbox(
