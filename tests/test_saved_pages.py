@@ -368,3 +368,115 @@ def test_sample_paths_say_so_in_the_file_itself(tmp_path, monkeypatch):
     h._path_html_view()
     (page,) = tmp_path.rglob("path_visualization.html")
     assert "<title>SAMPLE DATA, not real traffic</title>" in page.read_text(encoding="utf-8")
+
+
+GAP_CASES = [
+    ({"source_gaps": []}, []),
+    ({"source_gaps": [{"source": "meshcore_public", "reason": "no answer"}]}, ["MeshCore public map: no answer"]),
+    ({"source_gaps": [{"source": "<b>x</b>", "reason": "<b>x</b>"}]}, ["<b>x</b>: <b>x</b>"]),
+    ({"source_gaps": [{"source": "mqtt"}, "odd", None]}, ["MQTT: not read"]),
+    ({"source_gaps": "odd"}, []),
+    ({"source_gaps": [{"source": ["x"], "reason": "y"}, {"source": "aredn", "reason": 5}]}, ["AREDN: 5"]),
+]
+
+
+# ------------------------------------------- a map saved before all was read
+def _saved(tmp_path, properties):
+    from utils.coverage_map import CoverageMapGenerator
+    g = CoverageMapGenerator()
+    g.add_nodes_from_geojson({"properties": properties, "features": [
+        {"geometry": {"type": "Point", "coordinates": [-155.1, 19.7]}, "properties": {"id": "!a"}}]})
+    return g, [Path(p).read_text(encoding="utf-8") for p in (
+        g.generate(str(tmp_path / "m.html")), g.generate_heatmap(str(tmp_path / "h.html")))]
+
+
+_GAP_HEAD = "Not everything was read when this was saved"
+
+
+@pytest.mark.parametrize("properties,expected", GAP_CASES)
+def test_a_saved_map_names_what_was_not_read_yet(properties, expected, tmp_path):
+    """A map saved while the service was still collecting held 310 of 49,909
+    nodes and looked finished (2026-12-27)."""
+    import html
+    g, pages = _saved(tmp_path, properties)
+    assert g.unread == expected
+    for page in pages:
+        text = html.unescape(page)
+        assert (_GAP_HEAD in text) == bool(expected)
+        assert all(line in text for line in expected)
+        assert "<b>x</b>" not in page
+
+
+def test_a_node_file_with_no_report_claims_nothing(tmp_path):
+    from utils.coverage_map import CoverageMapGenerator
+    for odd in ({}, {"properties": None}, {"properties": []}, {"properties": "x"}):
+        g = CoverageMapGenerator()
+        g.add_nodes_from_geojson({"features": [], **odd})
+        assert g.unread == []
+
+
+_GAPS = [{"source": s, "reason": "no answer"} for s in ("meshcore_public", "meshtasticd", "mqtt")]
+_NAMES = {"MeshCore public map", "Meshtastic radio here", "MQTT"}
+# the tags the collector writes: no node carries source "meshtasticd" or "mqtt"
+_NODES = [{"geometry": {"type": "Point", "coordinates": [-155.1, 19.7]}, "properties": p} for p in (
+    {"id": "!live", "name": "!live", "network": "meshtastic", "source_origin": "local_radio"},
+    {"id": "mc:self", "name": "mc:self", "network": "meshcore", "source_origin": "local_radio"},
+    {"id": "!mqtt", "name": "!mqtt", "network": "meshtastic", "source_origin": "mqtt_local"},
+    {"id": "mc:1", "name": "mc:1", "network": "meshcore", "source_origin": "meshcore_public"})]
+
+
+def _tui(choice, collect, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from launcher_tui.handlers import ai_tools
+    said = []
+    monkeypatch.setattr(ai_tools, "_load_map_data_collector", lambda: lambda: SimpleNamespace(collect=collect))
+    monkeypatch.setattr("utils.paths.get_real_user_home", lambda: tmp_path)
+    h = ai_tools.AIToolsHandler()
+    h.ctx = SimpleNamespace(dialog=SimpleNamespace(
+        menu=lambda *a: choice, infobox=lambda *a: None, msgbox=lambda title, text: said.append(text)))
+    monkeypatch.setattr(h, "_open_in_browser", lambda url: None)
+    (h._generate_heatmap if choice == "heat" else h._generate_coverage_map)()
+    assert len(said) == 1, said
+    return said[0], [p.read_text(encoding="utf-8") for p in tmp_path.rglob("coverage_*.html")]
+
+
+_WANTED = {"all": _NAMES, "heat": _NAMES, "live": {"Meshtastic radio here"}, "mqtt": {"MQTT"}}
+
+
+@pytest.mark.parametrize("choice", _WANTED)
+@pytest.mark.parametrize("gaps", [[], _GAPS])
+def test_the_dialog_and_the_file_name_what_was_not_read(choice, gaps, tmp_path, monkeypatch):
+    said, (page,) = _tui(choice, lambda: {"features": _NODES, "properties": {"source_gaps": gaps}},
+                         tmp_path, monkeypatch)
+    assert "saved to" in said
+    for text in (said, page):
+        assert {n for n in _NAMES if f"{n}: no answer" in text} == (_WANTED[choice] if gaps else set())
+
+
+@pytest.mark.parametrize("choice,ids", [("live", {"!live"}), ("mqtt", {"!mqtt"}),
+                                        ("all", {"!live", "mc:self", "!mqtt", "mc:1"})])
+def test_each_choice_draws_its_own_nodes(choice, ids, tmp_path, monkeypatch):
+    """'live' and 'mqtt' looked for a tag no node carries: always 'No nodes found'."""
+    _, (page,) = _tui(choice, lambda: {"features": _NODES}, tmp_path, monkeypatch)
+    assert {i for i in ("!live", "mc:self", "!mqtt", "mc:1") if f'"{i}"' in page} == ids
+
+
+@pytest.mark.parametrize("choice", _WANTED)
+def test_no_nodes_names_the_source_that_was_not_read(choice, tmp_path, monkeypatch):
+    said, pages = _tui(choice, lambda: {"features": [], "properties": {"source_gaps": _GAPS}}, tmp_path, monkeypatch)
+    assert not pages and "No nodes found" in said
+    assert {n for n in _NAMES if f"{n}: no answer" in said} == _WANTED[choice]
+
+
+def test_an_odd_gap_entry_does_not_cost_the_map(tmp_path, monkeypatch):
+    said, pages = _tui("mqtt", lambda: {"features": _NODES, "properties": {"source_gaps": ["x", {"source": "mqtt"}]}},
+                       tmp_path, monkeypatch)
+    assert len(pages) == 1 and "MQTT: not read" in said
+
+
+@pytest.mark.parametrize("choice", ["live", "mqtt"])
+def test_a_failed_collection_is_not_called_no_nodes(choice, tmp_path, monkeypatch):
+    def broken():
+        raise OSError("disk gone")
+    said, pages = _tui(choice, broken, tmp_path, monkeypatch)
+    assert "disk gone" in said and "No nodes found" not in said and not pages

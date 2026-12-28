@@ -7,13 +7,33 @@ nodes left the map and nothing said why. Each gap goes to the page in
 """
 import logging
 import math
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from utils._map_local_source_gaps import MapLocalSourceGapsMixin
 
 logger = logging.getLogger(__name__)
 
 SHARED_MAP_UNIT = "meshforge-maps"
+
+#: What a person calls each source, for a map saved to a file.
+#: The live page has its own words (sourceGapText in web/node_map.html).
+_SOURCE_NAMES = {
+    "meshforge_maps": "Shared map", "aredn": "AREDN", "meshanchor_daemon": "MeshAnchor service here",
+    "meshcore_radio": "MeshCore radio here", "mqtt": "MQTT", "mqtt_nodes": "Saved MQTT nodes",
+    "rns": "RNS here", "meshcore_public": "MeshCore public map", "meshtasticd": "Meshtastic radio here",
+}
+
+
+def unread_sources(properties: Any) -> List[str]:
+    """What was missing when these nodes were collected, one plain line each.
+
+    ``properties`` is the node collection's own report. [] = nothing was missing
+    as far as it says; a collection without a report (a node file) says nothing.
+    """
+    gaps = properties.get("source_gaps") if isinstance(properties, dict) else None
+    return [f"{_SOURCE_NAMES.get(gap['source'], gap['source'])}: {gap.get('reason') or 'not read'}"
+            for gap in (gaps if isinstance(gaps, list) else [])
+            if isinstance(gap, dict) and isinstance(gap.get("source"), str)]
 
 
 class MapSourceGapsMixin(MapLocalSourceGapsMixin):

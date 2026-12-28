@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 from handler_protocol import BaseHandler
+from utils._map_source_gaps import unread_sources
 from utils.safe_import import safe_import
 
 # --- Optional dependencies (safe_import returns (*attrs, available_bool)) ---
@@ -39,6 +40,15 @@ get_knowledge_base, _HAS_KNOWLEDGE = safe_import(
 ClaudeAssistant, _HAS_ASSISTANT = safe_import(
     'utils.claude_assistant', 'ClaudeAssistant'
 )
+#: Coverage-map choice -> (the collector's `source_origin` tag, network, the
+#: sources whose failure leaves nodes out). local_radio is also the MeshCore radio.
+_COVERAGE_SOURCES = {
+    "meshtasticd": ("local_radio", "meshtastic", ("meshtasticd",)),
+    "mqtt": ("mqtt_local", None, ("mqtt", "mqtt_nodes")),
+    "rns": ("rns_path_table", None, ("rns",)),
+}
+
+
 def _load_map_data_collector():
     """Deferred import: utils.map_data_service transitively pulls the RNS +
     meshtastic collector stack (~680 ms, ~680 modules — the single largest
@@ -830,6 +840,13 @@ class AIToolsHandler(BaseHandler):
     # Coverage Map
     # =========================================================================
 
+    @staticmethod
+    def _unread_text(lines) -> str:
+        """For the dialog: what was not read, so nodes may be missing."""
+        if not lines:
+            return ""
+        return "\n\nNot everything was read, nodes may be missing:\n" + "\n".join(f"  {line}" for line in lines)
+
     def _generate_coverage_map(self):
         """Generate a coverage map and open in browser."""
         # Get node data source
@@ -879,12 +896,16 @@ class AIToolsHandler(BaseHandler):
                         "No Nodes",
                         "No nodes found from any source.\n\n"
                         "Check meshtasticd, MQTT, or node cache."
+                        + self._unread_text(unread_sources(geojson.get("properties")))
                     )
                     return
 
             elif choice == "live":
                 # Get nodes from meshtasticd only
                 geojson = self._get_nodes_geojson_by_source("meshtasticd")
+                if geojson.get("error"):
+                    self.ctx.dialog.msgbox("Error", f"No node data: {geojson['error']}.")
+                    return
                 features = geojson.get('features', [])
                 if features:
                     generator.add_nodes_from_geojson(geojson)
@@ -897,12 +918,16 @@ class AIToolsHandler(BaseHandler):
                         "No Nodes",
                         "No nodes found from meshtasticd.\n\n"
                         "Ensure meshtasticd is running and has nodes with GPS."
+                        + self._unread_text(unread_sources(geojson.get("properties")))
                     )
                     return
 
             elif choice == "mqtt":
                 # Get nodes from MQTT cache only
                 geojson = self._get_nodes_geojson_by_source("mqtt")
+                if geojson.get("error"):
+                    self.ctx.dialog.msgbox("Error", f"No node data: {geojson['error']}.")
+                    return
                 features = geojson.get('features', [])
                 if features:
                     generator.add_nodes_from_geojson(geojson)
@@ -915,6 +940,7 @@ class AIToolsHandler(BaseHandler):
                         "No Nodes",
                         "No nodes found from MQTT cache.\n\n"
                         "MQTT nodes are cached when monitoring is running."
+                        + self._unread_text(unread_sources(geojson.get("properties")))
                     )
                     return
 
@@ -944,7 +970,7 @@ class AIToolsHandler(BaseHandler):
             # Open in browser
             self.ctx.dialog.msgbox(
                 "Map Generated",
-                f"Coverage map saved to:\n{output_file}\n\n"
+                f"Coverage map saved to:\n{output_file}{self._unread_text(generator.unread)}\n\n"
                 "Opening in browser..."
             )
 
@@ -965,29 +991,33 @@ class AIToolsHandler(BaseHandler):
         """
         MapDataCollector = _load_map_data_collector()
         if MapDataCollector is None:
-            return {"type": "FeatureCollection", "features": []}
+            return {"type": "FeatureCollection", "features": [], "error": "the map stack is not installed"}
 
         try:
+            origin, network, reporters = _COVERAGE_SOURCES[source]
             collector = MapDataCollector()
             geojson = collector.collect()
 
             # Filter features by source
             filtered_features = [
                 f for f in geojson.get('features', [])
-                if f.get('properties', {}).get('source') == source
+                if f.get('properties', {}).get('source_origin') == origin
+                and network in (None, f['properties'].get('network'))
             ]
+            gaps = (geojson.get("properties") or {}).get("source_gaps") or []
 
             return {
                 "type": "FeatureCollection",
                 "features": filtered_features,
                 "properties": {
                     "source": source,
-                    "count": len(filtered_features)
+                    "count": len(filtered_features),
+                    "source_gaps": [g for g in gaps if isinstance(g, dict) and g.get("source") in reporters],
                 }
             }
         except Exception as e:
             logger.debug("GeoJSON collection failed: %s", e)
-            return {"type": "FeatureCollection", "features": []}
+            return {"type": "FeatureCollection", "features": [], "error": str(e) or type(e).__name__}
 
     def _open_in_browser(self, url: str):
         """Open URL in browser (in background thread).
@@ -1059,6 +1089,7 @@ class AIToolsHandler(BaseHandler):
                     "No Nodes",
                     "No nodes found from any source.\n\n"
                     "Check meshtasticd, MQTT, or node cache."
+                    + self._unread_text(unread_sources(geojson.get("properties")))
                 )
                 return
 
@@ -1071,7 +1102,7 @@ class AIToolsHandler(BaseHandler):
 
             self.ctx.dialog.msgbox(
                 "Heatmap Generated",
-                f"Node density heatmap saved to:\n{result_path}\n\n"
+                f"Node density heatmap saved to:\n{result_path}{self._unread_text(generator.unread)}\n\n"
                 "Opening in browser..."
             )
             self._open_in_browser(result_path)
