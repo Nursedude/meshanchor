@@ -92,6 +92,7 @@ mimetypes.add_type('image/avif', '.avif')
 from utils._map_meshtastic_proxy import MeshtasticProxyMixin
 from utils._map_radio_endpoints import RadioEndpointsMixin
 from utils._map_auth_endpoints import AuthEndpointsMixin
+from utils._map_page_policy import PagePolicyMixin
 from utils._map_fleet import FleetEndpointsMixin
 from utils._map_node_endpoints import NodeDataEndpointsMixin
 from utils._map_status_endpoints import StatusEndpointsMixin
@@ -289,6 +290,7 @@ def read_gate_self_coverage(allowed: Optional[List[str]]) -> Dict[str, Any]:
 
 
 class MapRequestHandler(
+    PagePolicyMixin,   # first: its end_headers sees every answer
     AuthEndpointsMixin,
     FleetEndpointsMixin,
     RadioEndpointsMixin,
@@ -672,7 +674,7 @@ class MapRequestHandler(
             if self.web_dir:
                 self.directory = self.web_dir
             # For HTML files, serve with no-cache headers
-            if self.path.endswith('.html'):
+            if self.path.split('?', 1)[0].endswith('.html'):
                 self._serve_static_html()
             else:
                 super().do_GET()

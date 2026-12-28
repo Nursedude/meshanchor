@@ -19,7 +19,7 @@ from handler_protocol import BaseHandler
 logger = logging.getLogger(__name__)
 
 from utils.paths import get_real_user_home, ReticulumPaths
-from utils.pip_install import RNS_INSTALL_CMD
+from utils.pip_install import REPAIR_MENU
 from backend import clear_screen
 
 
@@ -203,7 +203,7 @@ class RNSConfigHandler(BaseHandler):
                 self.ctx.dialog.msgbox(
                     "No Config",
                     "No Reticulum config found and template missing.\n\n"
-                    f"Install RNS first: {RNS_INSTALL_CMD}\n"
+                    f"Install RNS first:\n  {REPAIR_MENU}\n"
                     "Then run rnsd once to generate default config."
                 )
                 return
@@ -632,7 +632,7 @@ class RNSConfigHandler(BaseHandler):
             if not meshtastic_installed:
                 restart_hint = (
                     "NOTE: The meshtastic Python module is also required.\n"
-                    "Install it: /opt/meshanchor/venv/bin/pip install meshtastic"
+                    f"Install it: {REPAIR_MENU}"
                     "\n\nThen restart rnsd:\n  sudo systemctl restart rnsd"
                 )
 

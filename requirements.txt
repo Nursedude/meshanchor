@@ -15,6 +15,7 @@
 -r requirements/mqtt.txt
 -r requirements/monitoring.txt
 -r requirements/meshcore.txt
+-r requirements/tactical.txt
 
 # Meshtastic CLI for radio configuration is installed separately via pipx.
 # The meshtastic Python library (protobuf definitions) is in requirements/core.txt.

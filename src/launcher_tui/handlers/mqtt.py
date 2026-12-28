@@ -371,7 +371,8 @@ class MQTTHandler(BaseHandler):
             self.ctx.dialog.msgbox(
                 "WebSocket Unavailable",
                 "WebSocket bridge not available.\n\n"
-                "Install websockets: pip install websockets"
+                "Configuration > Software Updates > Repair / Reinstall\n"
+                "installs the 'websockets' package."
             )
             return
 

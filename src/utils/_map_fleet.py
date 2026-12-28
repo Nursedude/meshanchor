@@ -180,6 +180,7 @@ class FleetEndpointsMixin:
             return
         with open(file_path, 'rb') as f:
             data = f.read()
+        self._reads_other_boxes = True   # wider connect-src, see _csp_policy
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(data)))

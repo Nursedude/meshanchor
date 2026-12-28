@@ -20,7 +20,7 @@ from utils.service_check import (
     start_service, stop_service,
 )
 from utils.config_drift import detect_rnsd_config_drift
-from utils.pip_install import RNS_INSTALL_CMD
+from utils.pip_install import REPAIR_MENU
 
 logger = logging.getLogger(__name__)
 
@@ -349,7 +349,7 @@ def run_rns_diagnostics(handler):
             # Provide specific reason instead of generic message
             rnstatus_path = shutil.which('rnstatus')
             if not rnstatus_path:
-                print(f"  rnstatus not installed — install RNS tools: {RNS_INSTALL_CMD}")
+                print(f"  rnstatus not installed — to install: {REPAIR_MENU}")
                 unobserved.append("interface traffic (rnstatus not installed)")
             elif running and not instance_ok:
                 print("  rnstatus available but cannot connect (shared instance not available)")

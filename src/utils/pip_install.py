@@ -57,6 +57,8 @@ PathLike = Union[str, "os.PathLike[str]"]
 PINNED_RNS = Path(__file__).resolve().parents[2] / "requirements" / "rns.txt"
 RNS_INSTALL_CMD = ("sudo python3 -m pip install --break-system-packages "
                    f"--ignore-installed -r {PINNED_RNS}")
+#: Where the TUI does it by itself (utils.dependency_repair).
+REPAIR_MENU = "Configuration > Software Updates > Repair / Reinstall"
 
 # pip stderr/stdout fragments that mean "an apt/distutils-owned package is in the
 # way" — the cue to retry once with --ignore-installed. Lower-cased match.

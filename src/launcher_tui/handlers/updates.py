@@ -9,6 +9,7 @@ import logging
 from typing import Dict, Any, Optional, Tuple
 
 from handler_protocol import BaseHandler
+from utils import dependency_repair
 from utils.safe_import import safe_import
 from utils.pip_install import pip_install
 from utils.requirements_floor import read_floor
@@ -71,6 +72,7 @@ class UpdatesHandler(BaseHandler):
                 ("cli", "Update Meshtastic CLI"),
                 ("meshtastic-lib", "Update Meshtastic Library"),
                 ("user-units", "User Unit Templates   installed / raw / stale"),
+                ("repair", "Repair / Reinstall      missing packages, Reticulum"),
                 ("firmware", "Update Node Firmware (Info)"),
                 ("back", "Back"),
             ]
@@ -91,6 +93,7 @@ class UpdatesHandler(BaseHandler):
                 "meshtasticd": ("Update meshtasticd", self._update_meshtasticd),
                 "cli": ("Update CLI", self._update_cli),
                 "meshtastic-lib": ("Update Meshtastic Lib", self._update_meshtastic_lib),
+                "repair": ("Repair / Reinstall", self._repair_dependencies),
                 "firmware": ("Firmware Info", self._firmware_info),
                 "user-units": ("User Unit Templates", self._user_unit_audit),
             }
@@ -734,6 +737,53 @@ class UpdatesHandler(BaseHandler):
             width=60,
             height=22
         )
+
+    def _repair_dependencies(self):
+        """Software Updates > Repair / Reinstall: needs no git and no update."""
+        dr = dependency_repair
+        self.ctx.dialog.infobox("Repair / Reinstall",
+                                "Checking the packages MeshAnchor needs.\n"
+                                "This can take a minute on a small Pi...")
+        parts = dr.survey()
+        missing = [p for p in parts if p.state == dr.MISSING]
+        others = [p for p in parts if p.state in (dr.BLOCKED, dr.UNKNOWN, dr.OFF)]
+        notes = "\n".join(f"{p.name}: {p.state}\n  {p.detail}" for p in others)
+
+        if not missing:
+            if others:
+                self.ctx.dialog.msgbox(
+                    "Nothing Reinstalled", "No package was found that can be reinstalled here.\n\n"
+                    + notes, width=74)
+            else:
+                self.ctx.dialog.msgbox(
+                    "Nothing To Repair", f"All {len(parts)} parts MeshAnchor needs are installed\n"
+                    "and load.")
+            return
+
+        listed = "\n".join(f"  {p.name}\n    {p.detail}" for p in missing)
+        if not self.ctx.dialog.yesno(
+            "Repair / Reinstall",
+            f"Missing on this box:\n\n{listed}\n\n"
+            + (f"Not touched:\n{notes}\n\n" if notes else "")
+            + "Install them now? This needs the internet and can take\n"
+              "several minutes. No service is restarted.",
+            width=74,
+        ):
+            return
+
+        done = dr.repair(missing, progress=lambda name: self.ctx.dialog.infobox(
+            "Repair / Reinstall", f"Installing {name}...\n\nPlease wait."))
+        fixed = [p for p in done if p.state == dr.OK]
+        failed = [p for p in done if p.state != dr.OK]
+        lines = [f"[OK  ] {p.name}" for p in fixed]
+        lines += [f"[FAIL] {p.name} ({p.state})\n       {p.detail}" for p in failed]
+        lines.append("")
+        if fixed:
+            lines.append("Restart this TUI to use what was installed.")
+        if any(p.name == dr.RNS or p.name.endswith("(for rnsd)") for p in fixed):
+            lines.append("rnsd was NOT restarted. Start or restart it in Service Control.")
+        self.ctx.dialog.msgbox("Repair Incomplete" if failed else "Repaired",
+                               "\n".join(lines), width=74)
 
     def _update_meshanchor(self):
         """Update MeshAnchor itself — git truth, verified, per-step honest.

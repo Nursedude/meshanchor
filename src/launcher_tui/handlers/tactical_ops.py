@@ -317,7 +317,7 @@ class TacticalOpsHandler(BaseHandler):
             self.ctx.dialog.msgbox(
                 "QR Not Available",
                 "QR code generation requires 'qrcode' package.\n"
-                "Install with: pip install qrcode"
+                "Configuration > Software Updates > Repair / Reinstall adds it."
             )
             return
 
