@@ -229,11 +229,11 @@ Interactive Leaflet map showing node locations:
 
 ## Coverage Map (Generated HTML)
 
-The coverage map generator creates interactive Folium maps:
+The coverage map generator writes an interactive map to one HTML file:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Coverage Map - MeshAnchor                          [OpenStreetMap ▼]    │
+│  Coverage Map - MeshAnchor                          [Street ▼]           │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
 │         ╭─────────────────────────────────────╮                         │

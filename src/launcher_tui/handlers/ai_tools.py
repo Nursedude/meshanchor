@@ -39,18 +39,6 @@ get_knowledge_base, _HAS_KNOWLEDGE = safe_import(
 ClaudeAssistant, _HAS_ASSISTANT = safe_import(
     'utils.claude_assistant', 'ClaudeAssistant'
 )
-def _load_coverage_map_generator():
-    """Deferred import: utils.coverage_map needs folium (optional dep).
-
-    Returns the class, or None when folium is missing (minimal-deps profile).
-    """
-    try:
-        from utils.coverage_map import CoverageMapGenerator
-        return CoverageMapGenerator
-    except ImportError:
-        return None
-
-
 def _load_map_data_collector():
     """Deferred import: utils.map_data_service transitively pulls the RNS +
     meshtastic collector stack (~680 ms, ~680 modules — the single largest
@@ -864,17 +852,8 @@ class AIToolsHandler(BaseHandler):
 
         self.ctx.dialog.infobox("Generating", "Creating coverage map...")
 
-        CoverageMapGenerator = _load_coverage_map_generator()
-        if CoverageMapGenerator is None:
-            self.ctx.dialog.msgbox(
-                "Error",
-                "Coverage map generator not available.\n\n"
-                "You may need to install folium:\n"
-                "pip3 install folium"
-            )
-            return
-
         try:
+            from utils.coverage_map import CoverageMapGenerator
             from utils.paths import get_real_user_home
 
             generator = CoverageMapGenerator()
@@ -1058,22 +1037,13 @@ class AIToolsHandler(BaseHandler):
         """Generate a node density heatmap and open in browser."""
         self.ctx.dialog.infobox("Generating", "Creating node density heatmap...")
 
-        CoverageMapGenerator = _load_coverage_map_generator()
-        if CoverageMapGenerator is None:
-            self.ctx.dialog.msgbox(
-                "Error",
-                "Coverage map generator not available.\n\n"
-                "You may need to install folium:\n"
-                "pip3 install folium"
-            )
-            return
-
         MapDataCollector = _load_map_data_collector()
         if MapDataCollector is None:
             self.ctx.dialog.msgbox("Error", "MapDataCollector not available.")
             return
 
         try:
+            from utils.coverage_map import CoverageMapGenerator
             from utils.paths import get_real_user_home
 
             generator = CoverageMapGenerator()
@@ -1098,15 +1068,6 @@ class AIToolsHandler(BaseHandler):
             output_file = str(output_dir / "coverage_heatmap.html")
 
             result_path = generator.generate_heatmap(output_path=output_file)
-
-            if not result_path:
-                self.ctx.dialog.msgbox(
-                    "Error",
-                    "Heatmap generation failed.\n\n"
-                    "Folium with HeatMap plugin is required:\n"
-                    "pip3 install folium"
-                )
-                return
 
             self.ctx.dialog.msgbox(
                 "Heatmap Generated",

@@ -59,7 +59,7 @@ The full capability inventory, including what is proven in the field and what st
 | Feature | Tests | Notes |
 |---------|-------|-------|
 | Link budget calculator | 107 | FSPL, Fresnel zone, earth bulge, signal classification |
-| Coverage maps (Folium) | -- | Static HTML, SNR-based link coloring, offline tiles |
+| Coverage maps | -- | One HTML file with everything inside, opens with no internet (outline background), SNR-based link coloring |
 | Live NOC map (Leaflet) | -- | Force-clustering across all networks (>1k features), gzipped JSON+HTML (28MB→3.4MB on meshanchor-server), reticulum→rns alias |
 | `map.meshcore.dev` fetcher | -- | Direct fetch of ~42k positioned MeshCore nodes (MessagePack) into the live NOC map |
 | Operator pin placement (TUI) | -- | "MeshCore Map Pins" handler for local pubkeys; daemon `PUT /radio/coords` writes radio identity |
@@ -100,7 +100,7 @@ The full capability inventory, including what is proven in the field and what st
 ### Testing Reality Check
 
 MeshAnchor's automated tests (run `python3 -m pytest tests/ --co -q` for the
-live count — never a hand-typed number here) span <!--STAT:testfiles-->477<!--/STAT--> test files. However, automated tests
+live count — never a hand-typed number here) span <!--STAT:testfiles-->478<!--/STAT--> test files. However, automated tests
 validate code paths with mocks — they do not replace field testing. Every feature
 listed above needs validation with **real radios and real mesh traffic** before it can
 be considered reliable.

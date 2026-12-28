@@ -137,7 +137,7 @@ src/
 ├── commands/              # Command modules (propagation, hamclock, service mgmt)
 ├── utils/                 # Core utilities
 │   ├── rf.py              # RF calculations (haversine, FSPL, Fresnel, link budget)
-│   ├── coverage_map.py    # Folium map generator + offline tile cache
+│   ├── coverage_map.py    # Coverage map + heatmap files, tile cache
 │   ├── service_check.py   # Service management (single source of truth)
 │   ├── diagnostic_engine.py # Rule-based diagnostics
 │   ├── claude_assistant.py  # AI assistant (Standalone + PRO)
@@ -166,7 +166,7 @@ scripts/
 
 templates/                 # Config templates (meshtasticd, reticulum, MQTT, systemd)
 config_templates/          # RNS gateway configuration templates
-tests/                     # <!--STAT:testfiles-->477<!--/STAT--> test files
+tests/                     # <!--STAT:testfiles-->478<!--/STAT--> test files
 docs/                      # REST API, metrics, usage guide, visual guide
 examples/                  # Example configurations
 web/                       # Node map, LOS visualization (browser)
