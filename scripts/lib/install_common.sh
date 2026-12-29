@@ -152,7 +152,12 @@ mf_pip_install() {
 # &>/dev/null swallow) and the exit code returned. -q (level 1) trims progress
 # noise but keeps errors.
 mf_apt_install() {
-    mf_run_logged apt-get install -y -q "$@"
+    # Never ask: a package that finds a config file it did not write stops for
+    # keep-or-replace. With no stdin that fails and leaves the package half
+    # configured, so every later apt run on the box fails too (MeshForge upgrade
+    # drill, 2026-12-28). confdef, else confold = keep the file that is there.
+    DEBIAN_FRONTEND=noninteractive mf_run_logged apt-get install -y -q \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
 }
 
 # --------------------------------------------------------------------------
