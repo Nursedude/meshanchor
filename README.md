@@ -193,7 +193,7 @@ field-validated as described ([CHANGELOG](CHANGELOG.md#040-beta---2026-11-19)):
   CoreScope server, set up in the TUI (MeshCore > Daemon Control > Community
   Feed). Send-only: nothing comes back in, and a bad server never slows the mesh
 
-The test suite (live count: `python3 -m pytest tests/ --co -q`) spans <!--STAT:testfiles-->484<!--/STAT--> test files.
+The test suite (live count: `python3 -m pytest tests/ --co -q`) spans <!--STAT:testfiles-->485<!--/STAT--> test files.
 
 **Full inventory, with proven vs. unvalidated called out:
 [docs/capabilities.md](docs/capabilities.md)**
