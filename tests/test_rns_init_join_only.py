@@ -194,3 +194,29 @@ def test_join_only_on_rns_without_marker_leaves_a_warning(monkeypatch, caplog):
         ri._construct_reticulum_with_watchdog("/tmp/x", loglevel=2, timeout_s=5, join_only=True)
     assert "require_shared_instance" not in _FakeReticulum.calls[-1]
     assert "MF_REQUIRE_SHARED_RETRYABLE" in caplog.text
+
+
+def test_stamps_outlive_a_throwaway_configdir(tmp_path, monkeypatch):
+    """RNS 1.6 canary, 2026-12-29: a client under /tmp remade its stamp every
+    start. The cases are pinned in MeshForge (same file, parity-checked); here,
+    that MeshAnchor's own folder is wired in and survives the tidy-up."""
+    import importlib.util
+    import shutil
+    import types
+    from pathlib import Path
+    from utils import paths as shared, rns_init
+    spec = importlib.util.spec_from_file_location("real_paths", shared.__file__)
+    paths = importlib.util.module_from_spec(spec)          # conftest redirects the shared one
+    spec.loader.exec_module(paths)
+    monkeypatch.setattr(paths, "get_real_user_home", lambda: tmp_path / "home")
+    keep = paths.ReticulumPaths.lasting_stamp_dir()
+    assert keep == tmp_path / "home" / ".config" / "meshanchor" / "rns_stamps"
+    monkeypatch.setattr(shared.ReticulumPaths, "lasting_stamp_dir", lambda: keep)
+    monkeypatch.setattr(rns_init, "THROWAWAY_ROOTS", (str(tmp_path / "tmp"),))
+    rns = types.SimpleNamespace(Stamps=types.ModuleType("RNS.Stamps"))
+    for run in ("run1", "run2"):
+        assert rns_init.keep_stamps_across_starts(rns, tmp_path / "tmp" / run) == keep
+    stamps = Path("storage") / "stamps" / "aa.dstamp"
+    (tmp_path / "tmp" / "run1" / stamps).write_bytes(b"stamp")
+    shutil.rmtree(tmp_path / "tmp" / "run1")
+    assert (tmp_path / "tmp" / "run2" / stamps).read_bytes() == b"stamp"
