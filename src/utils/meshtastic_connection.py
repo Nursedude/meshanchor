@@ -26,6 +26,7 @@ from enum import Enum
 from typing import Optional, List, Dict, Any
 
 from utils.boundary_timing import timed_boundary
+from utils.radio_send import raise_if_maybe_sent
 from utils.safe_import import safe_import
 from utils.service_check import restart_service, check_service, ServiceState
 from utils.tx_guard import assert_iface_tx_allowed
@@ -873,8 +874,10 @@ class MeshtasticConnectionManager:
             max_retries: Number of connection retries
 
         Returns:
-            True if sent successfully, False on error
+            True if sent, False if it was not sent. Raises SendUnknown when
+            a USB port failed after the whole packet was written (SEND-2).
         """
+        sent = False
         try:
             with self.with_connection(max_retries=max_retries) as iface:
                 assert_iface_tx_allowed(
@@ -884,7 +887,12 @@ class MeshtasticConnectionManager:
                     iface.sendText(text)
                 else:
                     iface.sendText(text, destinationId=destination)
-                return True
+                sent = True
+            return True
         except Exception as e:
+            if sent:   # only closing the connection failed
+                logger.warning(f"Message sent; closing the connection failed: {e}")
+                return True
+            raise_if_maybe_sent(e)
             logger.warning(f"Failed to send message: {e}")
             return False

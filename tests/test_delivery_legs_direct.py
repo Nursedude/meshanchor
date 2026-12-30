@@ -25,6 +25,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from utils.radio_send import SendResult
+
 from gateway import delivery_counters as dc
 from gateway.ack_tracker import AckTracker
 from gateway.delivery_legs import LEG_SOURCE_KEY
@@ -187,7 +189,7 @@ class _Pkt:
 
 def _http(pkt_id):
     return patch("gateway.meshtastic_protobuf_client.send_text_direct_with_id",
-                 lambda **kw: pkt_id)
+                 lambda **kw: SendResult.sent(pkt_id))
 
 
 def test_mqtt_direct_broadcast_is_counted_sent_on_its_leg(mq):
@@ -421,7 +423,7 @@ def test_remote_egress_send_is_counted_sent_on_its_leg(bridge):  # noqa: F811
         enabled=True, host="10.0.0.9", port=9443, tls=False,
         channel_index=2, want_ack=True)
     with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-               return_value=True):
+               return_value=SendResult.sent(1)):
         assert bridge.send_to_meshtastic("hi", source="meshcore") is True
 
     assert _legs()["meshcore>meshtastic"]["15m"]["sent"] == 1
@@ -433,7 +435,7 @@ def test_the_egress_queue_sender_leaves_the_sent_to_the_queue(bridge):  # noqa: 
         enabled=True, host="10.0.0.9", port=9443, tls=False,
         channel_index=2, want_ack=True)
     with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-               return_value=True):
+               return_value=SendResult.sent(1)):
         assert bridge._queue_send_meshtastic_egress(
             {"message": "row", "_queue_msg_id": "q-e",
              LEG_SOURCE_KEY: "meshcore"})

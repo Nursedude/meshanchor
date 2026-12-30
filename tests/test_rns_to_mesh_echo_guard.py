@@ -21,6 +21,8 @@ same one-leg-of-two shape as the egress gate fixed the same night.
 """
 
 import pytest
+
+from utils.radio_send import SendResult
 from unittest.mock import MagicMock, patch
 
 from gateway.base_handler import is_rns_to_mesh_echo
@@ -122,7 +124,7 @@ class TestProcessRnsToMeshSuppressesEchoes:
         no bridge tag and must still reach the radio."""
         self._radioless(bridge)
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as send:
+                   return_value=SendResult.sent(1)) as send:
             bridge._process_rns_to_mesh(self._msg("Tide Data for Hilo"))
         assert send.called, "guard suppressed legitimate RNS→Mesh traffic"
         assert bridge.stats.get('rns_to_mesh_echo_suppressed', 0) == 0
@@ -145,7 +147,7 @@ class TestMeshCoreToMeshIsUnaffected:
             enabled=True, host="10.0.0.5", port=9443, tls=True,
             channel_index=2)
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as send:
+                   return_value=SendResult.sent(1)) as send:
             ok = bridge.send_to_meshtastic("[MC:p4] hello from MeshCore")
         assert ok is True, "MeshCore→Meshtastic was broken by the echo guard"
         assert send.call_args.args[0] == "[MC:p4] hello from MeshCore"
@@ -246,7 +248,7 @@ class TestTheWireCarriesTheMarkOnce:
     def test_the_radio_gets_the_tag_not_both(self, bridge):
         msg = _unverified_through_the_stamper(bridge, "Tide Data for Hilo")
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as send:
+                   return_value=SendResult.sent(1)) as send:
             bridge._process_rns_to_mesh(msg)
         assert send.called, "an unverified UNTAGGED reply must still flow"
         wire = " ".join(str(a) for a in send.call_args.args) + " " + " ".join(
@@ -271,7 +273,7 @@ class TestDualPathDedupSeesPastTheMark:
                 bridge, text, source="32ee84c3799cc28aa7697df943096074")
             before = bridge.stats.get('rns_to_mesh_dual_path_suppressed', 0)
             with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                       return_value=True) as send:
+                       return_value=SendResult.sent(1)) as send:
                 bridge._process_rns_to_mesh(msg)
         assert not send.called, "dual-path dedup disarmed by the mark"
         assert bridge.stats['rns_to_mesh_dual_path_suppressed'] == before + 1

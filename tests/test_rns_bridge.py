@@ -21,6 +21,8 @@ from unittest.mock import MagicMock, patch, PropertyMock
 
 import pytest
 
+from utils.radio_send import SendResult
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from gateway.bridge_health import BridgeStatus, MessageOrigin
@@ -494,7 +496,7 @@ class TestSendToMeshtastic:
             enabled=True, host="10.0.0.5", port=9443, tls=True, channel_index=2
         )
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send:
+                   return_value=SendResult.sent(1)) as mock_send:
             result = bridge.send_to_meshtastic("Hello", channel=0)
         assert result is True
         mock_send.assert_called_once()
@@ -516,7 +518,7 @@ class TestSendToMeshtastic:
             channel_index=2, want_ack=False,
         )
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send:
+                   return_value=SendResult.sent(1)) as mock_send:
             bridge.send_to_meshtastic("Hello", channel=0)
         assert mock_send.call_args.kwargs["want_ack"] is False
 

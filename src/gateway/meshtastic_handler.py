@@ -48,6 +48,8 @@ except ImportError:
         pass
 from utils.boundary_timing import timed_boundary
 from utils.hop_header import packet_hops
+from utils.radio_send import (
+    SendUnknown, cli_env, cli_result, raise_if_maybe_sent)
 from utils.safe_import import safe_import
 from utils.service_check import check_service
 from utils.tx_guard import (
@@ -378,6 +380,8 @@ class MeshtasticHandler(BaseMessageHandler):
                     self._record_direct_sent(None, source, destination)
                 return ok
         except Exception as e:
+            self._raise_if_maybe_sent(e, message, destination,
+                                      live=record_sent, source=source)
             logger.error(f"Failed to send to Meshtastic: {e}")
             with self._stats_lock:
                 self.stats['errors'] += 1
@@ -435,8 +439,27 @@ class MeshtasticHandler(BaseMessageHandler):
                 return True
             return False
         except Exception as e:
+            self._raise_if_maybe_sent(e, message, destination)
             logger.error(f"Queue send to Meshtastic failed: {e}")
             return False
+
+    @staticmethod
+    def _raise_if_maybe_sent(exc, message: str, destination, *,
+                             live: bool = False, source=None) -> None:
+        """SEND-2: this interface is a USB radio on a box with no meshtasticd.
+        ``live`` = no queue row will say how it ended, so the trace must."""
+        try:
+            if isinstance(exc, SendUnknown):
+                raise exc
+            raise_if_maybe_sent(exc)
+        except SendUnknown as e:
+            if not destination:   # the other path must not add a second copy
+                get_rf_tx_registry().register(message)
+            if live:
+                bridge_trace.mark("unknown", "meshtastic", source=source,
+                                  recipient=bridge_trace.mesh_recipient(destination),
+                                  reason=e.result.reason)
+            raise
 
     def test_connection(self) -> bool:
         """
@@ -767,8 +790,13 @@ class MeshtasticHandler(BaseMessageHandler):
             with timed_boundary("meshtasticd.cli_send",
                                 target=destination or "broadcast",
                                 threshold_s=30.0):
-                result = subprocess.run(cmd, capture_output=True, timeout=30)
-            return result.returncode == 0
+                result = subprocess.run(cmd, capture_output=True, timeout=30,
+                                        text=True, env=cli_env())
+            return cli_result(result.returncode, result.stdout).accepted()
+        except subprocess.TimeoutExpired as e:
+            return cli_result(None, e.stdout).accepted()
+        except SendUnknown:
+            raise
         except Exception as e:
             logger.error(f"CLI send failed: {e}")
             return False

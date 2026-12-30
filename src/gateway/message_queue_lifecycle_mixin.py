@@ -9,7 +9,9 @@ in message_queue.py — MF013 creator_module is unchanged).
 
 Covers the Sprint C "Message Visibility" surface: the append-only
 ``message_lifecycle`` event log (recording, per-message trace, recent-events
-feed, journey summaries, failure-reason queries) and its retention purge.
+feed, journey summaries, failure-reason queries) and its retention purge. Also
+``mark_unknown`` (SEND-2), kept here because the outage mixin is byte-locked
+with MeshForge's (scripts/parity_check.py there).
 """
 
 import logging
@@ -17,6 +19,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 
+import gateway.bridge_trace as bridge_trace
 from .message_queue_models import (
     MessageLifecycleEvent,
     MessageLifecycleState,
@@ -31,6 +34,32 @@ class MessageQueueLifecycleMixin:
 
     Expects the host class to provide ``self._get_connection()``.
     """
+
+    def mark_unknown(self, msg_id: str, reason: str = "") -> bool:
+        """End a row whose send may or may not have happened (SEND-2): not
+        delivered, not a dead letter, never retried. A later ACK can still
+        record CONFIRMED on the same id."""
+        with self._get_connection() as conn:
+            changed = conn.execute("""
+                UPDATE messages
+                SET status = 'unknown', updated_at = ?, error_message = ?
+                WHERE id = ? AND status IN ('pending', 'in_progress')
+            """, (datetime.now().isoformat(), reason[:200], msg_id)).rowcount
+            row = conn.execute("SELECT destination, payload FROM messages "
+                               "WHERE id = ?", (msg_id,)).fetchone()
+        if changed != 1:
+            return False
+        with self._lock:
+            self._stats["unknown_total"] += 1
+        payload = self._row_payload(row)
+        with bridge_trace.resume(payload):
+            bridge_trace.mark("unknown", row["destination"],
+                              bridge_trace.recipient_of(payload), reason,
+                              event_id=msg_id)
+        logger.warning(f"Message {msg_id} ({row['destination']}) ended UNKNOWN: "
+                       f"{reason}. It may have been sent; it is not sent again.")
+        self._fire_terminal(row["destination"], payload, "unknown")
+        return True
 
     # =========================================================================
     # MESSAGE LIFECYCLE TRACKING (Sprint C: Message Visibility)

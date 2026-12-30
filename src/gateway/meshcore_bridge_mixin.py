@@ -26,6 +26,7 @@ from .meshcore_dm_reply import (
     notice_name,
     parse_directed_reply,
 )
+from utils.radio_send import SendUnknown
 from .node_address_refusal import KEY_HERE_NOW_TEXT, NodeAddressRefusalMixin
 
 logger = logging.getLogger(__name__)
@@ -292,15 +293,20 @@ class MeshCoreBridgeMixin(NodeAddressRefusalMixin, DmNoticeRouterMixin):
             bridge_trace.plan("meshtastic", [bridge_trace.BROADCAST])
             bridge_trace.plan("rns", [d.hex() for d in dests])
             if self.meshtastic_path_available():
-                if self.send_to_meshtastic(bridged_content,
-                                           channel=self.config.meshtastic.channel,
-                                           source="meshcore"):
+                try:
+                    ok = self.send_to_meshtastic(
+                        bridged_content, channel=self.config.meshtastic.channel,
+                        source="meshcore")
+                except SendUnknown as e:   # SEND-2: the RNS leg still runs
+                    logger.warning(f"Bridge MC→Mesh {ch_tag}: {e}")
+                    ok = None
+                if ok:
                     logger.info(f"Bridge MC→Mesh {ch_tag}: {bridged_content[:50]}...")
                     with self._stats_lock:
                         self.stats.setdefault('messages_meshcore_to_mesh', 0)
                         self.stats['messages_meshcore_to_mesh'] += 1
                     self.health.record_message_sent("meshcore_to_mesh")
-                else:
+                elif ok is False:
                     logger.warning("Failed to bridge MC→Mesh")
                     with self._stats_lock:
                         self.stats['errors'] += 1

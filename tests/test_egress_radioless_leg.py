@@ -23,6 +23,8 @@ channel asserted.
 """
 
 import pytest
+
+from utils.radio_send import SendResult
 from unittest.mock import MagicMock, patch
 
 from gateway.bridge_health import SubsystemState
@@ -133,7 +135,7 @@ class TestRnsToMeshReachesTheEgress:
         bridge._rns_to_mesh_queue.put(msg)
 
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send, \
+                   return_value=SendResult.sent(1)) as mock_send, \
              patch.object(bridge, "_requeue_failed_message") as mock_requeue:
             self._run_one_iteration(bridge)
 
@@ -177,7 +179,7 @@ class TestEgressQueueSender:
     def test_delivers_payload_on_the_egress_channel(self, bridge):
         _radioless(bridge)
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send:
+                   return_value=SendResult.sent(1)) as mock_send:
             ok = bridge._queue_send_meshtastic_egress({"message": "retry me"})
         assert ok is True
         kwargs = mock_send.call_args.kwargs
@@ -190,7 +192,7 @@ class TestEgressQueueSender:
     def test_payload_channel_cannot_redirect_the_retry(self, bridge):
         _radioless(bridge)
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send:
+                   return_value=SendResult.sent(1)) as mock_send:
             bridge._queue_send_meshtastic_egress(
                 {"message": "retry me", "channel": 7})
         assert mock_send.call_args.kwargs["channel_index"] == 2
@@ -198,7 +200,7 @@ class TestEgressQueueSender:
     def test_accepts_content_key_too(self, bridge):
         _radioless(bridge)
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send:
+                   return_value=SendResult.sent(1)) as mock_send:
             assert bridge._queue_send_meshtastic_egress(
                 {"content": "from content"}) is True
         assert mock_send.call_args.args[0] == "from content"
@@ -216,7 +218,7 @@ class TestEgressQueueSender:
         _radioless(bridge)
         long_msg = "x" * 900
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   return_value=True) as mock_send:
+                   return_value=SendResult.sent(1)) as mock_send:
             assert bridge._queue_send_meshtastic_egress(
                 {"message": long_msg}) is True
         assert mock_send.call_count > 1, "long message was not chunked"
@@ -231,7 +233,7 @@ class TestEgressQueueSender:
         _radioless(bridge)
         long_msg = "y" * 900
         with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-                   side_effect=[False, True, True, True, True]) as mock_send:
+                   side_effect=[SendResult.not_sent("stub")] + [SendResult.sent(1)] * 4) as mock_send:
             assert bridge._queue_send_meshtastic_egress(
                 {"message": long_msg}) is False
         assert mock_send.call_count > 1, "gave up after the first failure"

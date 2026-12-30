@@ -30,6 +30,7 @@ from gateway.message_queue_models import (
 import gateway.bridge_trace as bridge_trace
 from gateway.delivery_legs import payload_source, synth_id
 from utils.boundary_timing import call_boundary
+from utils.radio_send import SendResult, SendUnknown
 from utils.safe_import import safe_import
 from utils.tx_guard import assert_rns_tx_allowed
 
@@ -161,10 +162,22 @@ class BridgeSendMixin:
         # partial send is never recorded as a delivery.
         # BIC-2: the row's leg; the queue's mark_delivered owns its SENT.
         src = payload_source(payload)
-        results = [self.send_to_meshtastic(chunk, destination,
-                                           source=src, record_sent=False)
-                   for chunk in chunks]
-        return all(results)
+        missed, lost = [], []
+        for chunk in chunks:
+            try:
+                if not self.send_to_meshtastic(
+                        chunk, destination, source=src, record_sent=False):
+                    missed.append(chunk)
+            except SendUnknown as e:
+                lost.append(e.result)
+        if lost:   # SEND-2: a retry of the row would send these parts again
+            why = lost[0].reason
+            if missed:   # only these are owed, each as its own row
+                kept = self._requeue_failed_chunks(missed, "meshtastic", source=src)
+                why += (f"; {len(missed)} of {len(chunks)} parts were not sent, "
+                        + ("queued again" if kept else "NOT queued again"))
+            raise SendUnknown(SendResult.unknown(why, lost[0].packet_id))
+        return not missed
 
     def send_to_meshtastic(self, message: str, destination: str = None, channel: int = 0,
                            *, source: Optional[str] = None,
@@ -181,6 +194,9 @@ class BridgeSendMixin:
         ``source`` names the BIC-2 leg ``source>meshtastic`` (omitted:
         ``?>meshtastic``); ``record_sent`` is False from a persistent-queue
         sender, whose row's SENT the queue already owns.
+
+        False = not sent. Raises SendUnknown when it may have been: never
+        send that one again (SEND-2).
         """
         ok = self._send_to_meshtastic_once(message, destination, channel,
                                            source=source,
@@ -206,7 +222,7 @@ class BridgeSendMixin:
         if eg and getattr(eg, 'enabled', False) and eg.host:
             try:
                 from .meshtastic_protobuf_client import send_text_direct
-                ok = send_text_direct(
+                result = send_text_direct(
                     message,
                     host=eg.host,
                     port=int(eg.port),
@@ -214,11 +230,18 @@ class BridgeSendMixin:
                     channel_index=int(eg.channel_index),
                     want_ack=bool(getattr(eg, 'want_ack', True)),
                 )
+                ok = result.accepted()
                 if ok and record_sent:
                     # send_text_direct takes no destination: everyone hears it
                     self._record_direct_sent("meshtastic", "mesh", source,
                                              recipient=bridge_trace.BROADCAST)
                 return ok
+            except SendUnknown as e:
+                if record_sent:   # a queue row's own end is the queue's to say
+                    bridge_trace.mark("unknown", "meshtastic", source=source,
+                                      recipient=bridge_trace.BROADCAST,
+                                      reason=e.result.reason)
+                raise
             except Exception as e:
                 logger.warning("Meshtastic remote egress failed: %s", e)
                 with self._stats_lock:
@@ -634,9 +657,12 @@ class BridgeSendMixin:
             # here — direct sends bypass the queue's pending-ack table,
             # so there's nothing to register.
             if dest_type == "meshtastic":
-                return "direct" if self.send_to_meshtastic(
-                    message, destination, kwargs.get('channel', 0),
-                    source=leg_source) else None
+                try:
+                    return "direct" if self.send_to_meshtastic(
+                        message, destination, kwargs.get('channel', 0),
+                        source=leg_source) else None
+                except SendUnknown:
+                    return "unknown"   # not None: that means "send it yourself"
             else:
                 dest_hash = kwargs.get('destination_hash')
                 if isinstance(dest_hash, str):

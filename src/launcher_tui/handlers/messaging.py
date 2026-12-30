@@ -172,7 +172,9 @@ class MessagingHandler(BaseHandler):
         )
 
         unsent = isinstance(result.data, dict) and result.data.get("delivered") is False
-        if result.success and not unsent:
+        if isinstance(result.data, dict) and result.data.get("state") == "unknown":
+            print(f"  \033[0;33m?\033[0m {result.message}")
+        elif result.success and not unsent:
             print(f"  \033[0;32mSent\033[0m: {result.message}")
         elif result.success:       # saved, but no radio or gateway took it
             print(f"  \033[0;31mNOT sent\033[0m: {result.message}")

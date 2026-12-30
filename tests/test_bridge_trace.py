@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from utils.radio_send import SendResult
+
 import gateway.bridge_trace as bt
 from gateway import delivery_counters as dc
 from gateway.bridge_health import SubsystemState
@@ -351,7 +353,7 @@ def test_a_retried_egress_row_is_judged_by_its_end(live, queue):
     live._persistent_queue = queue
     queue.register_sender("meshtastic", live._queue_send_meshtastic_egress)
     with patch("gateway.meshtastic_protobuf_client.send_text_direct",
-               side_effect=[False, False, True]):
+               side_effect=[SendResult.not_sent("stub")] * 2 + [SendResult.sent(1)]):
         _from_rns(live, _rns_message())
         for want in ("queued", "sent_broadcast"):
             with queue._get_connection() as conn:

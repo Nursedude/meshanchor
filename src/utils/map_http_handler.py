@@ -96,6 +96,7 @@ from utils._map_page_policy import PagePolicyMixin
 from utils._map_fleet import FleetEndpointsMixin
 from utils._map_node_endpoints import NodeDataEndpointsMixin
 from utils._map_status_endpoints import StatusEndpointsMixin
+from utils.radio_send import UNKNOWN, UNKNOWN_TEXT, SendUnknown
 from utils._map_trust_gate import HostRuleMixin, _host_header_trusted, _local_only_name, _same_local_host  # noqa: F401  (F2/F3/Option A port)
 
 
@@ -816,8 +817,7 @@ class MapRequestHandler(
             # Prefer HTTP protobuf — no TCP contention with web UI
             try:
                 from gateway.meshtastic_protobuf_client import send_text_direct
-                success = send_text_direct(text=text, destination=dest_num)
-                if success:
+                if send_text_direct(text=text, destination=dest_num).accepted():
                     self._serve_json({
                         "success": True,
                         "message": "Sent via radio (delivery best-effort)",
@@ -853,6 +853,11 @@ class MapRequestHandler(
                     "detail": "Verify meshtasticd is running.",
                 }, status=502)
 
+        except SendUnknown as e:   # SEND-2: no other path, no "failed"
+            self._serve_json({
+                "success": False, "state": UNKNOWN, "error": UNKNOWN_TEXT,
+                "packet_id": e.result.packet_id,
+            }, status=504)
         except json.JSONDecodeError:
             self._serve_json({"error": "Invalid JSON"}, status=400)
         except Exception as e:

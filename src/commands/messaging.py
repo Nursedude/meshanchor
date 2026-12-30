@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from .base import CommandResult
 from utils.db_helpers import connect_tuned
 from utils.paths import get_real_user_home
+from utils.radio_send import UNKNOWN
 
 from utils.event_bus import emit_message
 from commands import gateway as cmd_gateway
@@ -68,7 +69,7 @@ class Message:
     is_dm: bool = True
     snr: Optional[float] = None
     rssi: Optional[int] = None
-    delivered: bool = False
+    delivered: Optional[bool] = False   # None = the radio's answer was lost
 
     def to_dict(self) -> dict:
         return {
@@ -373,11 +374,13 @@ def send_message(
         conn = _init_db()
         cursor = conn.cursor()
 
+        row_ids = []
         for chunk in chunks:
             cursor.execute('''
                 INSERT INTO messages (network, from_id, to_id, content, channel, is_dm, delivered)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             ''', (network, "local", destination, chunk, channel, destination is not None, False))
+            row_ids.append(cursor.lastrowid)
 
         conn.commit()
         message_id = cursor.lastrowid
@@ -386,6 +389,7 @@ def send_message(
         # Priority: 1) Gateway bridge (if running) 2) Direct meshtastic CLI
         send_success = False
         send_error = None
+        aired, lost = set(), set()   # row ids; lost = the radio's answer was (SEND-2)
 
         if network == "meshcore":
             send_success, send_error = _send_via_meshcore(
@@ -405,11 +409,14 @@ def send_message(
             if gateway_available:
                 # Use gateway bridge
                 try:
-                    for chunk in chunks:
+                    for row_id, chunk in zip(row_ids, chunks):
                         result = cmd_gateway.send_to_meshtastic(chunk, destination, channel)
+                        if _outcome_unknown(result):
+                            lost.add(row_id)
                         if not result.success:
                             send_error = result.message
                             break
+                        aired.add(row_id)
                     else:
                         send_success = True
                 except Exception as e:
@@ -419,9 +426,9 @@ def send_message(
                 logger.debug("Gateway not available, using direct meshtastic command")
 
             # Fallback to direct meshtastic CLI if gateway failed
-            if not send_success:
+            if not send_success and not lost:
                 try:
-                    for chunk in chunks:
+                    for row_id, chunk in zip(row_ids, chunks):
                         # Use send_dm for direct messages, send_broadcast for channels
                         if destination:
                             result = cmd_meshtastic.send_dm(
@@ -436,9 +443,12 @@ def send_message(
                                 channel_index=direct_slot,
                                 hop_limit=7 if high_reliability else 3
                             )
+                        if _outcome_unknown(result):
+                            lost.add(row_id)
                         if not result.success:
                             send_error = result.message
                             break
+                        aired.add(row_id)
                     else:
                         send_success = True
                         send_error = None  # Clear any previous error
@@ -472,8 +482,10 @@ def send_message(
 
         # Update delivery status
         if send_success:
-            cursor = conn.cursor()
-            cursor.execute('UPDATE messages SET delivered = 1 WHERE id = ?', (message_id,))
+            aired.update(row_ids)
+        if aired or lost:
+            conn.executemany('UPDATE messages SET delivered = ? WHERE id = ?',
+                             [(1, i) for i in aired] + [(None, i) for i in lost])
             conn.commit()
 
         conn.close()
@@ -506,6 +518,22 @@ def send_message(
                     'delivered': True,
                 }
             )
+        elif lost:
+            part = row_ids.index(min(lost)) + 1
+            where = (f" (part {part} of {len(chunks)}; the parts after it were "
+                     f"not sent)" if len(chunks) > 1 else "")
+            return CommandResult.ok(
+                f"{send_error}{where}",
+                data={
+                    'message_id': message_id,
+                    'chunks': len(chunks),
+                    'network': network,
+                    'destination': destination,
+                    'length': len(content),
+                    'delivered': None,
+                    'state': UNKNOWN,
+                }
+            )
         else:
             return CommandResult.ok(
                 f"Message queued but not sent: {send_error}",
@@ -523,6 +551,10 @@ def send_message(
     except Exception as e:
         logger.error(f"Failed to send message: {e}")
         return CommandResult.fail(f"Failed to send message: {e}")
+
+
+def _outcome_unknown(result: CommandResult) -> bool:
+    return isinstance(result.data, dict) and result.data.get('state') == UNKNOWN
 
 
 def get_messages(
@@ -580,7 +612,8 @@ def get_messages(
                 is_dm=bool(row['is_dm']),
                 snr=row['snr'],
                 rssi=row['rssi'],
-                delivered=bool(row['delivered']),
+                delivered=(None if row['delivered'] is None
+                           else bool(row['delivered'])),
             )
             messages.append(msg.to_dict())
 

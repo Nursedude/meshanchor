@@ -17,6 +17,7 @@ import threading
 
 from utils.safe_import import safe_import
 
+from .base_handler import get_rf_tx_registry, get_secondary_rf_registry
 from .message_queue_models import _env_seconds
 from .message_queue_outage_mixin import TERMINAL_REASON_KEY
 
@@ -86,10 +87,18 @@ def queue_drop_witness(ingress: str):
     """on_terminal hook for a bridge queue: name a row the queue gave up on —
     by WHY (MF §B #20): ``expired`` (the #14 hold aged out), ``shed`` (queue
     pressure), ``refused`` (MA's SendRefused), else ``dead_letter`` (retries
-    spent; MF's c21 keys on that name)."""
+    spent; MF's c21 keys on that name). ``unknown`` (SEND-2) is no drop: the
+    text may be on the far mesh, so it is registered there like a send and the
+    other path adds no second copy."""
     def on_terminal(payload, outcome: str) -> None:
-        if outcome == "dropped":
-            payload = payload or {}
+        payload = payload or {}
+        if outcome == "unknown":
+            text = str(payload.get("content", ""))
+            bridge_event("unknown", ingress, text)
+            if payload.get("is_broadcast"):
+                (get_rf_tx_registry() if ingress == "secondary"
+                 else get_secondary_rf_registry()).register(text)
+        elif outcome == "dropped":
             bridge_event("drop", ingress, str(payload.get("content", "")),
                          payload.get(TERMINAL_REASON_KEY) or "dead_letter")
     return on_terminal

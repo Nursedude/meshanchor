@@ -20,6 +20,7 @@ import logging
 from typing import TYPE_CHECKING
 
 import gateway.bridge_trace as bridge_trace
+from utils.radio_send import SendUnknown
 from .base_handler import (chunk_for_mesh, get_rf_tx_registry, is_already_bridged,
                            is_rns_to_mesh_echo, strip_unverified_mark)
 
@@ -303,19 +304,30 @@ class MessageTransformMixin:
 
             # Direct send (non-MQTT mode or queue unavailable). Send every
             # chunk; success requires all of them to go out.
-            failed_chunks = [
-                chunk for chunk in chunks
-                if not self.send_to_meshtastic(
-                    chunk, channel=self.config.meshtastic.channel,
-                    source=self._leg_source(msg))
-            ]
-            if chunks and not failed_chunks:
+            failed_chunks, unknown = [], 0
+            for chunk in chunks:
+                try:
+                    if not self.send_to_meshtastic(
+                            chunk, channel=self.config.meshtastic.channel,
+                            source=self._leg_source(msg)):
+                        failed_chunks.append(chunk)
+                except SendUnknown:   # SEND-2: never sent again, never "delivered"
+                    unknown += 1
+            if unknown:
+                logger.warning(f"Bridge RNS→Mesh UNKNOWN: the radio's answer was "
+                               f"lost for {unknown}/{len(chunks)} chunks; not resent")
+                with self._stats_lock:
+                    self.stats['rns_to_mesh_unknown'] = (
+                        self.stats.get('rns_to_mesh_unknown', 0) + 1)
+            if unknown and not failed_chunks:
+                pass   # each part has its own mark; nothing is owed
+            elif chunks and not failed_chunks:
                 logger.info(f"Bridge RNS→Mesh{multi}: {content[:50]}...")
                 with self._stats_lock:
                     self.stats['messages_rns_to_mesh'] += 1
                 self.health.record_message_sent("rns_to_mesh")
             else:
-                sent = len(chunks) - len(failed_chunks)
+                sent = len(chunks) - len(failed_chunks) - unknown
                 logger.warning(
                     f"Failed to bridge RNS→Mesh ({sent}/{len(chunks)} chunks sent)"
                 )

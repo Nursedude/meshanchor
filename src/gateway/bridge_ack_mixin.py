@@ -14,6 +14,8 @@ Host class must provide:
 
 import logging
 
+from utils.radio_send import SendUnknown
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,6 +135,11 @@ class BridgeAckMixin:
                 f"ack synthesis: unknown origin_network={origin_network!r} "
                 f"for msg_id={msg_id[:8]}"
             )
+            return False
+        except SendUnknown as e:   # SEND-2: never emitted a second time
+            logger.warning(
+                f"ack synthesis for msg_id={msg_id[:8]} kind={kind} "
+                f"origin={origin_network}: {e}")
             return False
         except Exception as e:
             logger.warning(

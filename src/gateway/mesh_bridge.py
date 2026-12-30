@@ -45,6 +45,7 @@ from ._mesh_bridge_legs import (  # MF025 headroom; port of MF's split
 from ._mesh_bridge_drain import MeshBridgeDrainMixin  # MF025 split (MF §B #23)
 from .message_queue import PersistentMessageQueue, MessagePriority, RetryPolicy
 from .message_queue_models import SendDeferred, SendRefused
+from utils.radio_send import SendUnknown, raise_if_maybe_sent
 from utils.safe_import import safe_import
 from utils.paths import get_real_user_home
 from utils.tx_guard import assert_iface_tx_allowed
@@ -1385,8 +1386,8 @@ class MeshtasticPresetBridge(MeshBridgeDrainMixin):
             self._link_down_last.pop(dest_name, None)
             return True
 
-        except SendDeferred:
-            raise                      # BR-T #14: the queue's, not an error
+        except (SendDeferred, SendUnknown):
+            raise                      # the queue's, not an error (BR-T #14, SEND-2)
         except SystemExit as e:
             # MF §B #19: the library's our_exit. Caught only at _bridge_loop,
             # it left the row in_progress and skipped the batch. Here it is a
@@ -1398,6 +1399,7 @@ class MeshtasticPresetBridge(MeshBridgeDrainMixin):
                 self.stats['errors'] += 1
             return False
         except Exception as e:
+            raise_if_maybe_sent(e)
             logger.error(f"Failed to forward to {dest_name}: {e}")
             with self._stats_lock:
                 self.stats['errors'] += 1
