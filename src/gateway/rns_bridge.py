@@ -1020,7 +1020,7 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         if self._refuse_node_address(msg):
             if relayed_copy(msg):
                 bridge_trace.mark("not_sent", "meshtastic", reason=(
-                    "a private copy; the gateway that relayed it answers"))
+                    "a relayed private copy, refused; this gateway tells nobody"))
             else:
                 bridge_trace.mark("failed", "meshtastic", reason=(
                     "private, and this gateway has no private way to that receiver"))

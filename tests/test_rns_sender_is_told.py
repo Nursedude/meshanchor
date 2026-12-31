@@ -148,6 +148,47 @@ def test_an_at_name_message_refused_after_a_restart_is_told_too(g):
     assert "secret" not in text
 
 
+def test_three_refusal_notices_an_hour_and_the_third_says_so(g):
+    """A bot that answers a notice with another @!node must not start a loop."""
+    from gateway.dm_delivery import reason_word
+    rows = iter(range(1, 99))
+    g._meshcore_handler.record_dm_refusal.side_effect = lambda *a: next(rows)
+
+    def types(*nodes, source=HUMAN):
+        for n in nodes:
+            _receive(g, _lxm(f"@!{n} hi", source=source))
+    g._lxmf_router = None                          # nothing can leave:
+    types("aaaa0001")                              # ...costs him nothing
+    g.clock["t"] += dnr.NOTICE_PATH_WAIT_S + 1
+    g._drain_dm_notices()
+    g._lxmf_router = SimpleNamespace(handle_outbound=lambda m: None)
+    types("aaaa0001", "aaaa0001", "aaaa0002", "aaaa0003", "aaaa0004")
+    said = g.texts()
+    assert [t.count("last such") for t in said] == [0, 0, 1]
+    held = [n for n in _notes(g) if n[1] == "held"]
+    assert held == [(3, "held", dnr.ENOUGH_TOLD), (6, "held", dnr.ENOUGH_TOLD)]
+    assert reason_word(dnr.ENOUGH_TOLD) == dnr.ENOUGH_TOLD
+    assert g.stats["meshcore_dm_notice_limited"] == 2
+    types("aaaa0001", source=bytes.fromhex("77" * 16))     # someone else
+    assert len(g.texts()) == 4
+    # a wrong name the MeshCore DM leg found out is one more refusal; what
+    # became of a DM that was tried is always told
+    him = {"leg": "rns", "lxmf": ME, "relayed": False}
+    for refusal in (True, False):
+        g._route_dm_notice(SimpleNamespace(content="x", metadata={
+            "dm_reply_notice": {"requester": him}, "dm_notice_row": 50 + refusal,
+            "dm_refusal": refusal}))
+    assert len(g.texts()) == 5 and _notes(g)[-2] == (51, "held", dnr.ENOUGH_TOLD)
+    g._record_ingress_refusal = lambda *a, **k: None
+    g._rns_ingress_admits = lambda *a, **k: False
+    _refused(g, _lxm("hello all"))                 # not on the list: own limit
+    g._rns_ingress_admits = lambda *a, **k: True
+    assert len(g.texts()) == 6
+    g.clock["t"] += 3600
+    types("aaaa0001")
+    assert len(g.texts()) == 7 and g.wire == []
+
+
 # ── not on the list ──
 
 @pytest.fixture

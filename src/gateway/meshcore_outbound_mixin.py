@@ -312,7 +312,7 @@ class MeshCoreOutboundMixin:
                             self._emit_dm_notice(
                                 f"✗ MeshCore contact lookup failed for "
                                 f"'{notice_name(destination)}' — reply not "
-                                f"sent", reply_ctx)
+                                f"sent", reply_ctx, refusal=True)
                         _rec("dropped", msg_id, "non_retriable_error",
                              "contact lookup failed")
                         return False
@@ -335,7 +335,8 @@ class MeshCoreOutboundMixin:
                             self._store_dm_final(reply_ctx, "ambiguous",
                                                  "matched several contacts")
                             self._emit_dm_notice(
-                                ambiguous_notice(destination, res), reply_ctx)
+                                ambiguous_notice(destination, res), reply_ctx,
+                                refusal=True)
                         _rec("dropped", msg_id, "destination_unreachable",
                              f"ambiguous {destination}")
                         return False
@@ -407,7 +408,7 @@ class MeshCoreOutboundMixin:
                     self._emit_dm_notice(
                         f"✗ no MeshCore contact matching "
                         f"'{notice_name(destination)}'{hint} — reply not "
-                        f"delivered", reply_ctx)
+                        f"delivered", reply_ctx, refusal=True)
                 _rec("dropped", msg_id, "destination_unreachable",
                            f"no contact {destination}")
                 return False

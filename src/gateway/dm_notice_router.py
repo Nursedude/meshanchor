@@ -66,6 +66,8 @@ RNS_DOWN = "rns not connected"
 NO_PATH = "no path to the requester"
 LOOKUP_ERROR = "rns lookup error"
 NOT_HIS = "sender signature invalid"
+#: a refusal notice held back by the per-person limit (node_address_refusal)
+ENOUGH_TOLD = "told already or 3 times this hour"
 #: rows whose newest-notice number is remembered (a row older than this
 #: has no notice still in flight: the late ring is far smaller)
 NOTICE_SEQ_CAP = 512
@@ -266,6 +268,10 @@ class DmNoticeRouterMixin:
                         # again with his key here, says these bytes are his
                         "recheck": meta.get("lxmf_recheck"),
                         "allow": meta.get("allow"),
+                        # set = a refusal: at most three an hour each
+                        "last_words": meta.get("last_words") or (
+                            getattr(self, "_last_words", None)
+                            if meta.get("dm_refusal") else None),
                         "known_route_only": bool(
                             meta.get("lxmf_recheck")
                             or meta.get("known_route_only")),
@@ -400,10 +406,17 @@ class DmNoticeRouterMixin:
                 return True
             if p.get("allow") and not p["allow"]():
                 return True      # proven, and already told today
+        text = p["text"]
+        if p.get("last_words"):
+            text = p["last_words"](p["dest"], text)
+            if text is None:
+                self._dm_notice_count("meshcore_dm_notice_limited")
+                self._note_if_newest(p["row"], p["seq"], "held", ENOUGH_TOLD)
+                return True
         destination = RNS.Destination(identity, RNS.Destination.OUT,
                                       RNS.Destination.SINGLE, "lxmf",
                                       "delivery")
-        lxm = LXMF.LXMessage(destination, self._lxmf_source, p["text"],
+        lxm = LXMF.LXMessage(destination, self._lxmf_source, text,
                              NOTICE_TITLE,
                              desired_method=LXMF.LXMessage.DIRECT)
         row, seq = p["row"], p["seq"]

@@ -488,24 +488,67 @@ class TestSubscriptionProtocol:
         assert b._subs.list_all() == []
         assert b.stats["unsubscribes"] == 1
 
-    def test_unknown_verb_does_not_subscribe_by_default(self, tmp_path, fake_rns_lxmf):
-        b = _make_bridge(tmp_path, fake_rns_lxmf)
+    def test_unknown_word_is_answered_once_and_does_not_subscribe(
+            self, tmp_path, fake_rns_lxmf, monkeypatch):
+        """Silence reads as "sent to the mesh": NomadNet says delivered."""
+        from gateway import notice_limit
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(notice_limit, "_mono", lambda: clock["t"])
+        b, said = _make_bridge(tmp_path, fake_rns_lxmf), []
         b.start()
-        msg = _fake_lxmf_message(
-            source_hash=bytes.fromhex("aaaa000000000003"), body="hello world"
-        )
-        b._on_lxmf_delivery(msg)
+        b._reply = lambda who, text: said.append((who, text)) or True
+
+        def writes(who, body, fields=None):
+            m = _fake_lxmf_message(source_hash=bytes.fromhex(who), body=body)
+            m.fields = fields
+            b._on_lxmf_delivery(m)
+
+        ann, bob = "aaaa000000000003", "aaaa000000000005"
+        writes(ann, "hello world")
         assert b._subs.list_all() == []
+        assert [w for w, _ in said] == [ann]
+        assert "did not go" in said[0][1] and "subscribe" in said[0][1]
+        clock["t"] += 599
+        writes(ann, "tide")                         # within ten minutes: quiet
+        assert len(said) == 1
+        writes(ann, "help")                         # a command always answers
+        assert len(said) == 2
+        # gateways and bots: never answered, and they use up nobody's turn
+        for body, fields in (("\u2717 Not sent: x", None), ("[MC:reply] x", None),
+                             (said[0][1], None),     # our own words, come back
+                             ("tide", {"meshforge_relayed_by": "ee" * 16})):
+            writes(bob, body, fields)
+        assert len(said) == 2
+        writes(bob, "tide", {0x04: ["icon"]})       # a client's own field
+        assert [w for w, _ in said] == [ann, ann, bob]
+        clock["t"] += 1
+        writes(ann, "tide")
+        assert len(said) == 4
+        assert b.stats["unknown_words"] == 8
+        assert b.stats["unknown_words_unanswered"] == 5
+        for i in range(30):                         # strangers: 20 an hour
+            writes(f"{i:016x}", "tide")
+        assert len(said) == 4 + 17
+        b._reply = lambda *a: False                 # no way back to them
+        clock["t"] += 3600
+        n = b.stats["unknown_words_unanswered"]
+        writes(ann, "tide")
+        assert b.stats["unknown_words_unanswered"] == n + 1
 
     def test_autosubscribe_adds_on_unknown_verb(self, tmp_path, fake_rns_lxmf):
-        b = _make_bridge(tmp_path, fake_rns_lxmf, autosubscribe=True)
+        b, said = _make_bridge(tmp_path, fake_rns_lxmf, autosubscribe=True), []
         b.start()
+        b._reply = lambda who, text: said.append(text) or True
         msg = _fake_lxmf_message(
             source_hash=bytes.fromhex("aaaa000000000004"), body="hi there"
         )
         b._on_lxmf_delivery(msg)
         hashes = [s.lxmf_hash for s in b._subs.list_all()]
         assert "aaaa000000000004" in hashes
+        for _ in range(5):      # welcomed once, then a word like any other
+            b._on_lxmf_delivery(msg)
+        assert len(said) == 2 and all("did not go" in t for t in said)
+        assert b.stats["subscribes"] == 1
 
 
 # ---------------------------------------------------------------------------

@@ -291,6 +291,7 @@ class TestR2OneRowFromAcceptance(_Base):
             reply_ctx=msg.metadata["dm_reply_ctx"]))
         notice = handler._message_queue.get_nowait()
         assert "_dm_row" not in notice.metadata["dm_reply_notice"]
+        assert notice.metadata["dm_refusal"] is True     # three an hour
         assert self._one(store)["status"] == "no_contact"
 
 
@@ -871,3 +872,4 @@ class TestR1cNoticeMetadataStaysExternal(_Base):
             meta = m.metadata["dm_reply_notice"]
             assert not [k for k in meta if str(k).startswith("_dm_")], meta
             assert meta == {"contact": "meshanchor", "origin": "moc3"}
+            assert "dm_refusal" not in m.metadata    # it was tried: always told

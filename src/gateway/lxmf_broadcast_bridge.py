@@ -60,6 +60,7 @@ from utils.safe_import import safe_import
 
 from .canonical_message import CanonicalMessage, MessageType, Protocol
 from .config import GatewayConfig, LXMFBroadcastConfig
+from .notice_limit import NoticeLimit
 from utils.tx_guard import TransmitBlocked, assert_rns_tx_allowed
 
 _RNS_mod, _HAS_RNS = safe_import("RNS")
@@ -123,6 +124,21 @@ _SYNTH_ACK_CONTENT_PREFIXES = (
     "[timeout:",
     "[failed:",
 )
+
+
+# What a gateway or a bot writes, never a person: not answered.
+_NOT_A_PERSON_PREFIXES = _SYNTH_ACK_CONTENT_PREFIXES + (
+    "[Mesh:", "[MC:", "[RNS:", "[ch", "[meshtastic", "[meshcore",
+    "\u2717 Not sent", "Sent privately to", "Subscribed (auto)")
+_NOT_A_COMMAND = " is not a command here, and your message did not go to the mesh."
+
+
+def _from_a_gateway(lxmf_message: Any) -> bool:
+    """Bridges mark their copies with named fields (``meshforge_*``); the
+    clients people use have only numbered ones. Unreadable is not a yes: the
+    limit on answers ends a loop anyway."""
+    fields = getattr(lxmf_message, "fields", None)
+    return isinstance(fields, dict) and any(isinstance(k, str) for k in fields)
 
 
 # Tier categorises where a subscriber came from: local clients on this pi
@@ -643,8 +659,11 @@ class LXMFBroadcastBridge:
         self._stop_event = threading.Event()
         self._announce_thread: Optional[threading.Thread] = None
 
+        self._unknown_word_limit = NoticeLimit(again_s=600.0, per_hour=20)
         self._stats_lock = threading.Lock()
         self.stats: Dict[str, int] = {
+            "unknown_words": 0,     # neither a command nor sent to the mesh
+            "unknown_words_unanswered": 0,  # a bot, the limit, or no way back
             "identity_refused": 0,  # starts refused on an unreadable identity
             "fanouts": 0,           # total LXMF DMs sent
             "subscribes": 0,
@@ -972,13 +991,15 @@ class LXMFBroadcastBridge:
                     content.strip()[:24])
                 return
 
-            self._handle_subscription_command(source_hex, content)
+            self._handle_subscription_command(
+                source_hex, content, person=not _from_a_gateway(lxmf_message))
         except Exception as e:
             logger.error("LXMF broadcast inbound error: %s", e)
             with self._stats_lock:
                 self.stats["errors"] += 1
 
-    def _handle_subscription_command(self, source_hex: str, body: str) -> None:
+    def _handle_subscription_command(self, source_hex: str, body: str,
+                                     person: bool = True) -> None:
         verb = (body.strip().split() or [""])[0].lower()
 
         if verb == _VERB_SUBSCRIBE:
@@ -1010,13 +1031,37 @@ class LXMFBroadcastBridge:
                 "unsubscribe, channels, help.",
             )
         else:
-            # Unknown verb: only auto-handle if autosubscribe is on,
-            # otherwise stay quiet so we don't echo random LXMF traffic.
-            if self._config.autosubscribe:
-                self._subs.add(source_hex)
+            # Once: a second word is an unknown word like any other, or two
+            # such bridges would welcome each other without end.
+            if self._config.autosubscribe and self._subs.add(source_hex):
                 with self._stats_lock:
                     self.stats["subscribes"] += 1
-                self._reply(source_hex, "Subscribed (auto).")
+                self._reply(source_hex, "Subscribed (auto). Your message did "
+                                        "not go to the mesh.")
+            else:
+                self._answer_unknown_word(source_hex, verb, body, person)
+
+    def _answer_unknown_word(self, source_hex: str, verb: str, body: str,
+                             person: bool) -> None:
+        """NomadNet shows it delivered, so silence reads as "sent to the mesh"
+        (live 2026-12-30: three messages lost). Once per sender in ten minutes:
+        two bridges can then never keep answering each other (REPLY-1 A)."""
+        answered = (
+            person and _NOT_A_COMMAND not in body
+            and not body.lstrip().startswith(_NOT_A_PERSON_PREFIXES)
+            and self._unknown_word_limit.allow(source_hex)
+            and self._reply(
+                source_hex,
+                f'"{verb[:24]}"{_NOT_A_COMMAND} This address only sends you '
+                "the channel. Commands: subscribe, unsubscribe, channels, "
+                "help. To write to the mesh, use the gateway's own address: "
+                "its operator knows it."))
+        with self._stats_lock:
+            self.stats["unknown_words"] += 1
+            if not answered:
+                self.stats["unknown_words_unanswered"] += 1
+        logger.info("LXMF broadcast: unknown word from %s, %s", source_hex[:8],
+                    "help sent" if answered else "not answered")
 
     # ------------------------------------------------------------------
     # Outbound LXMF

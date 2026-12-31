@@ -81,11 +81,14 @@ class TestShowStatus:
                  "consecutive_failures": 0,
                  "last_failure_at": None},
             ],
-            "stats": {"fanouts": 3, "errors": 0},
+            "stats": {"fanouts": 3, "errors": 0, "unknown_words": 5,
+                      "unknown_words_unanswered": 2},
         }
         with patch("urllib.request.urlopen", return_value=_FakeResponse(payload)):
             h._show_status()
 
+        assert "5 (not sent to the mesh; 2 not answered)" in \
+            h.ctx.dialog.last_msgbox_text
         assert h.ctx.dialog.last_msgbox_title == "LXMF Broadcast Bridge — Status"
         body = h.ctx.dialog.last_msgbox_text
         assert "abc123def4567890" in body

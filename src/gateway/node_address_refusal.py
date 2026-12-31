@@ -30,7 +30,7 @@ contact whose name is, or starts with, the same letters.
 
 A copy another gateway relayed (``relayed_copy``) is refused the same way and
 says nothing: the author wrote to THAT gateway, which found the receiver before
-it relayed, and only it knows what became of the message. A "not sent" row or
+it relayed, and only it can know what became of the message. A "not sent" row or
 notice from here would be about a message that may have arrived (REPLY-1 C).
 
 Host attrs: ``_consumed_by_dm_leg`` / ``_dm_requester`` / ``_route_dm_notice`` (MeshCoreBridgeMixin),
@@ -39,6 +39,7 @@ Host attrs: ``_consumed_by_dm_leg`` / ``_dm_requester`` / ``_route_dm_notice`` (
 import copy
 import logging
 import re
+import threading
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -48,6 +49,7 @@ from .meshcore_contact_match import norm_name
 from .meshcore_dm_reply import (
     NAME_WITHHELD, DirectedReply, notice_name, peel_tags)
 from .net_prefix import incomplete_text, rns_text, split_net
+from . import notice_limit
 from .notice_limit import NoticeLimit
 
 logger = logging.getLogger(__name__)
@@ -126,6 +128,46 @@ KEY_HERE_NOW_TEXT = (
     "check who you are. It has it now: please send the message again.")
 
 
+SAME_NOTICE_AGAIN_S = 600.0
+NOTICES_PER_HOUR = 3
+LAST_NOTICE = " (This is the last such notice for this hour.)"
+"""Each different mistake is answered, the same one once in ten minutes, and one
+person at most three times an hour: a bot that answers a notice with another
+wrong ``@name`` line must not start a loop (REPLY-1; numbers: operator
+2026-12-30). A wrong name found out by the MeshCore DM leg counts too; what
+became of a DM that was really tried does not, and is always told."""
+
+
+class PersonNotices:
+    """How many refusal notices one person may still get (twin: MeshForge
+    ``_private_address.py``). In memory: a restart forgets it, which costs a
+    few more notices. At most ``cap`` people are remembered; a new one beyond
+    that is not told rather than an old one forgotten early."""
+
+    def __init__(self, cap: int = 256):
+        self._cap = cap
+        self._told: dict = {}            # person -> [(when, text)]
+        self._lock = threading.Lock()
+
+    def nth(self, who: str, text: str) -> int:
+        """1, 2, 3 = tell them, this is the nth in the hour; 0 = do not."""
+        now = notice_limit._mono()
+        with self._lock:
+            for k in list(self._told):
+                self._told[k] = [e for e in self._told[k]
+                                 if now - e[0] < notice_limit.HOUR_S]
+                if not self._told[k]:
+                    del self._told[k]
+            mine = self._told.get(who, [])
+            if (not who or len(mine) >= NOTICES_PER_HOUR
+                    or any(t == text and now - ts < SAME_NOTICE_AGAIN_S
+                           for ts, t in mine)
+                    or (not mine and len(self._told) >= self._cap)):
+                return 0
+            self._told[who] = mine + [(now, text)]
+            return len(mine) + 1
+
+
 class NodeAddressRefusalMixin:
     """Mixin: refuse what only an addressed Meshtastic send could carry."""
 
@@ -147,9 +189,9 @@ class NodeAddressRefusalMixin:
         who = ("" if verified else "?") + str(
             getattr(msg, "source_id", None) or "unknown")[:8]
         if copied:
-            logger.info(f"RNS: copy of a private message to {to!r}, relayed by "
-                        f"{who}, not put on any channel; that gateway answers "
-                        f"its author")
+            logger.info(f"RNS: copy of a message to {to!r}, relayed by {who}, "
+                        f"refused here and not put on any channel; this "
+                        f"gateway tells nobody")
             return True
         logger.warning(f"RNS message from {who} to {to!r} REFUSED: no private "
                        f"way to send it, and it will not go to a channel")
@@ -251,7 +293,18 @@ class NodeAddressRefusalMixin:
                 "contact": to, "origin": who,
                 "requester": self._dm_requester(
                     msg, DirectedReply(to, "", ""))},
-            "dm_notice_row": row, "lxmf_recheck": packed})
+            "dm_notice_row": row, "lxmf_recheck": packed,
+            "last_words": self._last_words})
+
+    def _last_words(self, who: str, text: str) -> Optional[str]:
+        """The notice as it may go to this person now, or None = they have
+        had enough. Asked when it is about to leave, so that one with no way
+        to them (RNS down, no path, no key) costs them nothing."""
+        nth = self.__dict__.setdefault(
+            "_person_notices", PersonNotices()).nth(who, text)
+        if not nth:
+            return None
+        return text + LAST_NOTICE if nth == NOTICES_PER_HOUR else text
 
     def _limit(self, name: str, *args, **kw) -> NoticeLimit:
         return self.__dict__.setdefault(name, NoticeLimit(*args, **kw))
@@ -290,6 +343,7 @@ class NodeAddressRefusalMixin:
             # the day is spent when he is proven, not on a claim
             notice.metadata["allow"] = lambda: daily.allow(source)
         notice.metadata["known_route_only"] = True
+        notice.metadata["last_words"] = None     # it has its own limits, above
         self._notice_from_rx(notice)
 
     def _key_ask_allowed(self, source: str) -> bool:

@@ -451,8 +451,13 @@ class MeshCoreDmAckMixin:
             logger.warning(f"{n} MeshCore DM watch(es) abandoned at stop — "
                            f"their outcome is UNKNOWN")
 
-    def _emit_dm_notice(self, text: str, reply_ctx: Dict[str, Any]) -> None:
+    def _emit_dm_notice(self, text: str, reply_ctx: Dict[str, Any], *,
+                        refusal: bool = False) -> None:
         """Feed a directed-DM outcome back to the originating mesh.
+
+        ``refusal`` = nothing was handed to the radio (a wrong name): the
+        router counts it with his other refusals, three an hour. What became
+        of a DM that was tried is always told.
 
         Injected into the MeshCore→bridge queue with source_address 'reply'.
         Since 1d the bridge does NOT fan it out: _process_meshcore_to_bridge
@@ -491,6 +496,8 @@ class MeshCoreDmAckMixin:
             # 1d: the bridge's notice router records the notice leg on THIS
             # row — carried beside the ctx, never inside it
             notice.metadata['dm_notice_row'] = _dm_row_of(reply_ctx)
+            if refusal:
+                notice.metadata['dm_refusal'] = True
             if self._message_queue is not None:
                 self._message_queue.put_nowait(notice)
             if self._message_callback:

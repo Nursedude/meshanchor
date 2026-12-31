@@ -119,6 +119,8 @@ def test_a_relayed_private_copy_is_refused_and_says_nothing(
     assert b.wire == [] and len(b.notices) == 1
     assert b._meshcore_handler.record_dm_refusal.call_count == 1
     assert marks[1][0] == "not_sent" and "relayed" in marks[1][1]
+    # what the other gateway did is not measured here, so it is not claimed
+    assert "answers" not in marks[1][1] and len(marks[1][1]) <= 80
     assert b.stats["rns_to_mesh_relayed_copy_refused"] == 1
     for stat in ("node_address", "name"):
         key = f"rns_to_mesh_{stat}_refused"
