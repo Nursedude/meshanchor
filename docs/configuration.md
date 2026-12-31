@@ -39,7 +39,7 @@ Gateway-specific templates in `config_templates/`:
 | 1883 | MQTT broker | mosquitto | Optional, multi-consumer |
 | 5000 | Map Server | **MeshAnchor** | Live NOC map + REST API |
 | 5001 | WebSocket | **MeshAnchor** | Real-time message broadcast |
-| 8081 | Config API | **MeshAnchor** | RESTful config management |
+| 8081 | Config API | **MeshAnchor** | RESTful config management; answers only root and the account that runs it, never a web page |
 | 9090 | Prometheus metrics | **MeshAnchor** | Prometheus scrape endpoint |
 
 ---
