@@ -1054,6 +1054,11 @@ class MapRequestHandler(
 
     def _serve_message_queue(self):
         """Serve pending messages from the gateway message queue."""
+        # Same audience as the log and fleet reads: this box and its own LAN.
+        # Message text and who writes to whom were open to every network that
+        # reaches this port (SEC-3, 2026-12-30; MeshForge gates both).
+        if self._reject_if_untrusted():
+            return
         messages = []
 
         # Try to load from SQLite message queue
@@ -1107,6 +1112,8 @@ class MapRequestHandler(
         This endpoint returns messages RECEIVED from the mesh, stored by
         the MessageListener. Use /api/messages/queue for pending OUTBOUND messages.
         """
+        if self._reject_if_untrusted():
+            return
         from urllib.parse import urlparse, parse_qs
 
         # Parse query parameters. Clamp limit defensively — a bare int() here

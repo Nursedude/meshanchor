@@ -2196,6 +2196,12 @@
             if (pct >= 1) return 'mid';
             return 'low';
         }
+        // HTML escape for text another box sent, before it goes into innerHTML.
+        function escHtml(v) {
+            return String(v === null || v === undefined ? '' : v)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
         function renderLabRollup(data) {
             const meta = $('lab-rollup-meta');
             const content = $('lab-rollup-content');
@@ -2210,10 +2216,10 @@
                 ? new Date(data.fetched_at * 1000).toLocaleTimeString()
                 : '—';
             const errorPart = data.error
-                ? ` · <span style="color:#ff5555;">error: ${data.error}</span>`
+                ? ` · <span style="color:#ff5555;">error: ${escHtml(data.error)}</span>`
                 : '';
             meta.innerHTML =
-                `source <strong>${data.source_url || 'n/a'}</strong> · ` +
+                `source <strong>${escHtml(data.source_url || 'n/a')}</strong> · ` +
                 `fetched <strong>${fetched}</strong>${errorPart}`;
 
             const parsed = _parseRollupMd(data.rollup_md);
@@ -2373,20 +2379,20 @@
             const cell = el('td', { colspan: '6' });
             detail.appendChild(cell);
             tr.parentNode.insertBefore(detail, tr.nextSibling);
-            cell.innerHTML = `<div class="lab-fire-detail"><div class="meta">fetching ${src} → ${dst}…</div></div>`;
+            cell.innerHTML = `<div class="lab-fire-detail"><div class="meta">fetching ${escHtml(src)} → ${escHtml(dst)}…</div></div>`;
 
             try {
                 const resp = await fetch(url, {
                     headers: { 'Accept': 'application/json' },
                 });
                 if (!resp.ok) {
-                    cell.innerHTML = `<div class="lab-fire-detail err">HTTP ${resp.status} from ${src} — drilldown unavailable (peer may not have the new endpoint yet)</div>`;
+                    cell.innerHTML = `<div class="lab-fire-detail err">HTTP ${resp.status} from ${escHtml(src)} — drilldown unavailable (peer may not have the new endpoint yet)</div>`;
                     return;
                 }
                 const body = await resp.json();
                 renderTracerDrilldown(cell, src, dst, body);
             } catch (e) {
-                cell.innerHTML = `<div class="lab-fire-detail err">fetch failed: ${e}</div>`;
+                cell.innerHTML = `<div class="lab-fire-detail err">fetch failed: ${escHtml(e)}</div>`;
             }
         }
 

@@ -827,5 +827,5 @@ def test_page_text_names_the_window_for_meshtastic_only():
 
 
 def test_popup_and_card_use_the_one_status_reader():
-    assert "${props.is_online ? '● ' : '○ '}${nodeStatusText(props)}" in HTML
+    assert "${props.is_online ? '● ' : '○ '}${escHtml(nodeStatusText(props))}" in HTML
     assert "status.textContent = nodeStatusText(props);" in HTML

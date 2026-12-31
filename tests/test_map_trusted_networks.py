@@ -98,3 +98,19 @@ def test_a_trusted_client_is_not_rejected():
 def test_the_fleet_page_shows_the_403_detail():
     html = (Path(__file__).resolve().parents[1] / "web" / "fleet_truth.html").read_text()
     assert "doc.detail || doc.error" in html
+
+
+@pytest.mark.parametrize("serve", ["_serve_message_queue", "_serve_received_messages"])
+@pytest.mark.parametrize("client,allowed", [("10.99.1.28", False), ("10.50.0.9", True),
+                                            ("127.0.0.1", True)])
+def test_message_reads_answer_only_this_box_and_its_lan(serve, client, allowed, monkeypatch):
+    """Message text was readable by every network that reached the port (SEC-3)."""
+    monkeypatch.setattr(mh, "_HAS_MSG_QUEUE", False)
+    result = type("R", (), {"success": True, "data": {"messages": []}})()
+    monkeypatch.setattr(mh.messaging, "get_messages", lambda **kw: result)
+    h = _FakeHandler(client)
+    h.path = "/api/messages/received"
+    getattr(mh.MapRequestHandler, serve)(h)
+    status, body = h.sent
+    assert (status == 200 and "messages" in body) if allowed else (
+        status == 403 and "messages" not in body)

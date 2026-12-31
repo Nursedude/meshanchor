@@ -2483,17 +2483,18 @@
 
         container.innerHTML = state.receivedMessages.slice(0, 10).map(msg => {
             const time = msg.timestamp ? new Date(msg.timestamp).toLocaleTimeString() : '';
-            const from = msg.from_id || 'Unknown';
-            const preview = (msg.content || '').substring(0, 30) + ((msg.content || '').length > 30 ? '...' : '');
+            const from = String(msg.from_id || 'Unknown');
+            const content = String(msg.content || '');
+            const preview = content.substring(0, 30) + (content.length > 30 ? '...' : '');
             const snrInfo = msg.snr != null ? ` SNR:${msg.snr}` : '';
 
             return `
-                <div class="queue-item received-msg" title="${msg.content || ''}${snrInfo}">
-                    <div class="queue-network ${msg.network || 'meshtastic'}"></div>
+                <div class="queue-item received-msg" title="${escHtml(content + snrInfo)}">
+                    <div class="queue-network ${String(msg.network || 'meshtastic').replace(/[^a-zA-Z0-9_-]/g, '')}"></div>
                     <span class="queue-direction">←</span>
-                    <span class="msg-from">${from.substring(0, 10)}</span>
-                    <span class="msg-preview">${preview}</span>
-                    <span class="msg-time">${time}</span>
+                    <span class="msg-from">${escHtml(from.substring(0, 10))}</span>
+                    <span class="msg-preview">${escHtml(preview)}</span>
+                    <span class="msg-time">${escHtml(time)}</span>
                 </div>
             `;
         }).join('');
@@ -2510,9 +2511,9 @@
 
         container.innerHTML = state.messageQueue.slice(0, 10).map(msg => `
             <div class="queue-item">
-                <div class="queue-network ${msg.network || 'meshtastic'}"></div>
+                <div class="queue-network ${String(msg.network || 'meshtastic').replace(/[^a-zA-Z0-9_-]/g, '')}"></div>
                 <span class="queue-direction">→</span>
-                <span class="queue-target">${msg.target_name || msg.target || 'Unknown'}</span>
+                <span class="queue-target">${escHtml(msg.target_name || msg.target || 'Unknown')}</span>
             </div>
         `).join('');
     }
@@ -2591,6 +2592,31 @@
         });
     }
 
+    // HTML escape for untrusted node data (names, roles, hardware strings).
+    // Public fallback sources and MQTT-uplinked nodes are NOT trusted.
+    function escHtml(v) {
+        if (v === null || v === undefined) return '';
+        return String(v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+    // JS string escape for values embedded inside '...' in inline handlers.
+    // Inside an onclick="..." use BOTH: escHtml(escJsString(v)). The browser
+    // undoes the HTML escape first, then runs what is left as script.
+    function escJsString(v) {
+        if (v === null || v === undefined) return '';
+        return String(v)
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/"/g, '\\"')
+            .replace(/\r/g, '\\r')
+            .replace(/\n/g, '\\n')
+            .replace(/</g, '\\u003c');
+    }
+
     // 101 is the firmware's "powered" flag, and a board with no USB sense also
     // sends it for a full cell (src/utils/battery_level.py says the same words).
     function batteryText(b) {
@@ -2612,7 +2638,7 @@
                 <div class="info-label">SNR</div>
                 <div class="info-value">
                     <div class="snr-bar">
-                        <span>${props.snr} dB</span>
+                        <span>${escHtml(props.snr)} dB</span>
                         <div class="snr-bar-track"><div class="snr-bar-fill" style="width:${pct}%;background:${snrColor}"></div></div>
                     </div>
                 </div>`;
@@ -2634,10 +2660,10 @@
         // Hop count + relay info (meshtastic-map inspired)
         let hopHtml = '';
         if (props.hops_away !== null && props.hops_away !== undefined) {
-            hopHtml = `<div class="info-label">Hops</div><div class="info-value">${props.hops_away} hop${props.hops_away !== 1 ? 's' : ''}</div>`;
+            hopHtml = `<div class="info-label">Hops</div><div class="info-value">${escHtml(props.hops_away)} hop${props.hops_away !== 1 ? 's' : ''}</div>`;
         }
         if (props.relay_node) {
-            hopHtml += `<div class="info-label">Relay</div><div class="info-value" style="font-size:11px">via !..${String(props.relay_node).padStart(2,'0')}</div>`;
+            hopHtml += `<div class="info-label">Relay</div><div class="info-value" style="font-size:11px">via !..${escHtml(String(props.relay_node).padStart(2,'0'))}</div>`;
         }
 
         // AREDN link quality (AREDN world map inspired)
@@ -2647,7 +2673,7 @@
                 const ltColor = props.link_type === 'RF' ? '#4fc3f7' :
                                 props.link_type === 'DTD' ? '#66bb6a' :
                                 props.link_type === 'TUN' ? '#ab47bc' : '#888';
-                arednHtml += `<div class="info-label">Link</div><div class="info-value" style="color:${ltColor}">${props.link_type}</div>`;
+                arednHtml += `<div class="info-label">Link</div><div class="info-value" style="color:${ltColor}">${escHtml(props.link_type)}</div>`;
             }
             if (props.link_quality !== null && props.link_quality !== undefined) {
                 const lqPct = Math.round(props.link_quality * 100);
@@ -2686,7 +2712,7 @@
         // Channel / encryption info
         let channelHtml = '';
         if (props.channel_name) {
-            channelHtml += `<div class="info-label">Channel</div><div class="info-value" style="font-size:11px">${props.channel_name}</div>`;
+            channelHtml += `<div class="info-label">Channel</div><div class="info-value" style="font-size:11px">${escHtml(props.channel_name)}</div>`;
         }
         if (props.has_encryption === true) {
             channelHtml += `<div class="info-label">Encryption</div><div class="info-value" style="color:#66bb6a">Encrypted</div>`;
@@ -2694,21 +2720,22 @@
             channelHtml += `<div class="info-label">Encryption</div><div class="info-value" style="color:#ef5350">None</div>`;
         }
 
+        const rawId = props.id === null || props.id === undefined ? '' : String(props.id);
         return `
             <div class="node-popup">
                 ${(typeof lxmface === 'function' && props.id) ? `<div style="float:right;margin:0 0 4px 8px;line-height:0" title="LXMFace identity — deterministic from address, matches Ratspeak/RNS clients">${lxmface(seedForId(props.id), 36)}</div>` : ''}
-                <h3>${props.name || props.id || 'Unknown'}</h3>
-                <span class="network-badge ${badgeClass}">${props.network || 'mesh'}</span>
+                <h3>${escHtml(props.name || props.id || 'Unknown')}</h3>
+                <span class="network-badge ${badgeClass}">${escHtml(props.network || 'mesh')}</span>
                 <div class="info-grid">
                     <div class="info-label">Status</div>
                     <div class="info-value ${props.is_online ? 'status-online' : 'status-offline'}">
-                        ${props.is_online ? '● ' : '○ '}${nodeStatusText(props)}
+                        ${props.is_online ? '● ' : '○ '}${escHtml(nodeStatusText(props))}
                     </div>
-                    ${props.role ? `<div class="info-label">Role</div><div class="info-value">${props.role}</div>` : ''}
+                    ${props.role ? `<div class="info-label">Role</div><div class="info-value">${escHtml(props.role)}</div>` : ''}
                     ${props.is_gateway ? `<div class="info-label">Type</div><div class="info-value status-gateway">Gateway</div>` : ''}
                     ${props.via_mqtt ? `<div class="info-label">Via</div><div class="info-value" style="color:#ab47bc">MQTT</div>` : ''}
                     <div class="info-label">Last heard</div>
-                    <div class="info-value">${lastHeardText}</div>
+                    <div class="info-value">${escHtml(lastHeardText)}</div>
                     ${channelHtml}
                     ${hopHtml}
                     ${snrHtml}
@@ -2716,11 +2743,11 @@
                     ${arednHtml}
                     ${envHtml}
                     ${congestionHtml}
-                    ${props.hardware ? `<div class="info-label">Hardware</div><div class="info-value" style="font-size:11px">${props.hardware}</div>` : ''}
+                    ${props.hardware ? `<div class="info-label">Hardware</div><div class="info-value" style="font-size:11px">${escHtml(props.hardware)}</div>` : ''}
                     <div class="info-label">Position</div>
                     <div class="info-value" style="font-size:11px">${coords[1].toFixed(5)}, ${coords[0].toFixed(5)}</div>
                 </div>
-                <button class="btn-trail" onclick="toggleNodeTrail('${props.id}', event)" id="trail-btn-${props.id.replace(/[^a-zA-Z0-9]/g, '_')}">
+                <button class="btn-trail" onclick="toggleNodeTrail('${escHtml(escJsString(rawId))}', event)" id="trail-btn-${rawId.replace(/[^a-zA-Z0-9]/g, '_')}">
                     Show Trail (24h)
                 </button>
             </div>`;
@@ -3376,7 +3403,7 @@
         `;
         trailInfo.innerHTML = `
             <div style="color: #4fc3f7; font-weight: 600; margin-bottom: 6px;">Node Trail</div>
-            <div style="color: #aaa;">Points: <span style="color: #e0e0e0; font-weight: 500;">${props.point_count}</span></div>
+            <div style="color: #aaa;">Points: <span style="color: #e0e0e0; font-weight: 500;">${Number(props.point_count)}</span></div>
             <div style="color: #aaa;">Duration: <span style="color: #e0e0e0; font-weight: 500;">${props.duration_hours.toFixed(1)}h</span></div>
             <button onclick="clearNodeTrail()" style="margin-top: 8px; padding: 4px 10px; background: #1a3a4a; color: #4fc3f7; border: 1px solid #2a4a5a; border-radius: 4px; cursor: pointer; font-size: 10px;">
                 Clear Trail
@@ -3484,9 +3511,9 @@
             html += `<div style="padding: 3px 0; border-bottom: 1px solid #1a2a3a; display: flex; justify-content: space-between; align-items: center;">
                 <span style="display: flex; align-items: center; gap: 6px;">
                     <span style="width: 6px; height: 6px; border-radius: 50%; background: ${dotColor};"></span>
-                    <span style="color: #ccc;">${name}</span>
+                    <span style="color: #ccc;">${escHtml(name)}</span>
                 </span>
-                <span style="color: #666; font-size: 9px;">${lastSeen}</span>
+                <span style="color: #666; font-size: 9px;">${escHtml(lastSeen)}</span>
             </div>`;
         }
         list.innerHTML = html;
@@ -4106,7 +4133,7 @@
             linksHtml.push(`
                 <div class="sim-link-item">
                     <div class="link-quality" style="background: ${color}"></div>
-                    <span class="node-name">${name}</span>
+                    <span class="node-name">${escHtml(name)}</span>
                     <span class="link-info">${link.distance.toFixed(1)}km · ${losInfo}</span>
                 </div>
             `);
@@ -4202,7 +4229,7 @@
         if (criticalNodes.length > 0) {
             detailsHtml = '<div style="margin-top: 6px;"><strong>Critical nodes:</strong></div>';
             criticalNodes.forEach(cn => {
-                detailsHtml += `<div style="color: #ef5350;">⚠ ${cn.name} (${cn.dependents} dependent)</div>`;
+                detailsHtml += `<div style="color: #ef5350;">⚠ ${escHtml(cn.name)} (${cn.dependents} dependent)</div>`;
 
                 // Highlight critical node on map
                 const marker = state.markers.get(cn.id);
@@ -4231,7 +4258,7 @@
         if (isolatedNodes.length > 0) {
             detailsHtml += `<div style="margin-top: 6px;"><strong>Weakly connected:</strong></div>`;
             isolatedNodes.slice(0, 5).forEach(n => {
-                detailsHtml += `<div style="color: #ffa726;">⚡ ${n.name} (1 link)</div>`;
+                detailsHtml += `<div style="color: #ffa726;">⚡ ${escHtml(n.name)} (1 link)</div>`;
             });
             if (isolatedNodes.length > 5) {
                 detailsHtml += `<div style="color: #888;">...and ${isolatedNodes.length - 5} more</div>`;
