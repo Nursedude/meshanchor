@@ -28,6 +28,11 @@ that same DM, the other two are refused with the way that works. So is a bare
 name that a Meshtastic node here has: the DM leg would look for a MeshCore
 contact whose name is, or starts with, the same letters.
 
+A copy another gateway relayed (``relayed_copy``) is refused the same way and
+says nothing: the author wrote to THAT gateway, which found the receiver before
+it relayed, and only it knows what became of the message. A "not sent" row or
+notice from here would be about a message that may have arrived (REPLY-1 C).
+
 Host attrs: ``_consumed_by_dm_leg`` / ``_dm_requester`` / ``_route_dm_notice`` (MeshCoreBridgeMixin),
 ``stats``, ``_stats_lock``, ``_meshcore_handler``.
 """
@@ -53,6 +58,8 @@ NAME_REASON = "private reply - no private way to deliver it"
 RNS_REASON = "for an RNS address - write to it directly"
 INCOMPLETE_REASON = "private address with no name or no text"
 CLASH_REASON = "private - a Meshtastic node has that name"
+#: MeshForge's _peer_relay.py writes this field on every copy it relays.
+RELAYED_BY = "meshforge_relayed_by"
 _NAME_RE = re.compile(r"\s*@(\S+)\s+\S")
 NAME_SHOWN_MAX = 32
 _NODE_ADDR_RE = re.compile(r"\s*@(![0-9A-Za-z]{1,31})")
@@ -97,6 +104,14 @@ def private_net(content: Any, *, source_network: Any):
     return (*split_net(m.group(1)), bool(m.group(2))) if m else None
 
 
+def relayed_copy(msg: Any) -> bool:
+    """Did a gateway pass this on for its author (MeshForge's
+    ``meshforge_relayed_by`` field)? Unreadable fields are not a yes. A sender
+    who sets the field on his own message loses only his own notice. PURE."""
+    keys = (getattr(msg, "metadata", None) or {}).get("lxmf_field_keys")
+    return isinstance(keys, (list, tuple)) and RELAYED_BY in keys
+
+
 def _write(shown: str) -> str:
     return "name" if shown == NAME_WITHHELD else shown
 
@@ -123,11 +138,19 @@ class NodeAddressRefusalMixin:
         if refusal is None:
             return False
         to, stat, reason, text = refusal
+        copied = relayed_copy(msg)
+        if copied:
+            stat = "rns_to_mesh_relayed_copy_refused"
         with self._stats_lock:
             self.stats[stat] = self.stats.get(stat, 0) + 1
         verified = meta.get("source_verified") is True
         who = ("" if verified else "?") + str(
             getattr(msg, "source_id", None) or "unknown")[:8]
+        if copied:
+            logger.info(f"RNS: copy of a private message to {to!r}, relayed by "
+                        f"{who}, not put on any channel; that gateway answers "
+                        f"its author")
+            return True
         logger.warning(f"RNS message from {who} to {to!r} REFUSED: no private "
                        f"way to send it, and it will not go to a channel")
         try:

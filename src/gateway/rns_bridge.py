@@ -67,6 +67,7 @@ PersistentMessageQueue, MessagePriority, HAS_PERSISTENT_QUEUE = safe_import(
 
 from .message_routing import MessageRouter
 from .meshcore_bridge_mixin import MeshCoreBridgeMixin, private_to_channel
+from .node_address_refusal import relayed_copy
 from ._rns_bridge_connection import RNSConnectionMixin
 from .bridge_ack_mixin import BridgeAckMixin
 from .bridge_health_mixin import BridgeHealthMixin
@@ -1017,8 +1018,12 @@ class RNSMeshtasticBridge(MessageTransformMixin,  # first: its methods were on t
         An "@!node" message is private to one Meshtastic node: refused
         before EVERY leg and the retry queue (node_address_refusal.py)."""
         if self._refuse_node_address(msg):
-            bridge_trace.mark("failed", "meshtastic", reason=(
-                "private, and this gateway has no private way to that receiver"))
+            if relayed_copy(msg):
+                bridge_trace.mark("not_sent", "meshtastic", reason=(
+                    "a private copy; the gateway that relayed it answers"))
+            else:
+                bridge_trace.mark("failed", "meshtastic", reason=(
+                    "private, and this gateway has no private way to that receiver"))
             return
         if self._consumed_by_dm_leg(msg):
             with self._stats_lock:

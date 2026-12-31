@@ -92,19 +92,37 @@ def test_the_reply_kill_switch_does_not_publish_it(b):
     assert b.wire == []
 
 
-def test_a_private_message_relayed_by_a_meshforge_peer_is_refused(b):
-    """MeshForge forwards the ORIGINAL body to its peers (_peer_relay.py)."""
-    _receive(b, _lxm(f"{NODE} secret", source=MOC_GW,
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("text", [f"{NODE} secret", "@BORG secret"])
+def test_a_relayed_private_copy_is_refused_and_says_nothing(
+        b, monkeypatch, text, verified):
+    """MeshForge relays a private message to its peers (_peer_relay.py) once it
+    has found the receiver, and answers the author itself. Live 2026-12-30:
+    this gateway kept a "not sent" for a message MeshForge had delivered."""
+    marks = []
+    monkeypatch.setattr("gateway.rns_bridge.bridge_trace.mark",
+                        lambda kind, *a, **k: marks.append((kind, k["reason"])))
+    b.config.meshcore.dm_replies_enabled = False
+    # the control: the same words from their author get one row, one notice
+    _receive(b, _lxm(text))
+    assert b.wire == [] and len(b.notices) == 1
+    assert b._meshcore_handler.record_dm_refusal.call_count == 1
+    assert [k for k, _ in marks] == ["failed"]
+
+    refused = dict(b.stats)
+    _receive(b, _lxm(text, source=MOC_GW, verified=verified,
                      title="MeshForge Gateway (relay)",
                      fields={"meshforge_relayed_by": MOC_GW.hex(),
-                             "meshforge_origin_source_id": HUMAN.hex()}))
-    assert b.wire == []
-    # the relaying gateway did not write it: the notice is held, not sent
-    from gateway.dm_notice_router import notice_route
-    (n,) = b.notices
-    requester = n.metadata["dm_reply_notice"]["requester"]
-    assert requester["relayed"] is True
-    assert notice_route(requester)[0] == "held"
+                             "meshforge_origin_source_id": HUMAN.hex(),
+                             "meshforge_origin_title": "",
+                             "meshforge_content_id": "x"}))
+    assert b.wire == [] and len(b.notices) == 1
+    assert b._meshcore_handler.record_dm_refusal.call_count == 1
+    assert marks[1][0] == "not_sent" and "relayed" in marks[1][1]
+    assert b.stats["rns_to_mesh_relayed_copy_refused"] == 1
+    for stat in ("node_address", "name"):
+        key = f"rns_to_mesh_{stat}_refused"
+        assert b.stats.get(key, 0) == refused.get(key, 0)
 
 
 def test_a_private_reply_that_inherits_a_relay_title_is_refused(b):
@@ -278,16 +296,6 @@ def test_public_text_is_untouched_when_replies_are_off(b, lxm):
     b.config.meshcore.dm_replies_enabled = False
     _receive(b, lxm)
     assert b.wire and not b.notices
-
-
-def test_a_name_relayed_by_a_peer_is_refused_and_the_peer_is_not_told(b):
-    from gateway.dm_notice_router import notice_route
-    b.config.meshcore.dm_replies_enabled = False
-    _receive(b, _lxm("@BORG secret", source=MOC_GW,
-                     fields={"meshforge_relayed_by": MOC_GW.hex()}))
-    assert b.wire == []
-    assert notice_route(
-        b.notices[0].metadata["dm_reply_notice"]["requester"])[0] == "held"
 
 
 def test_the_name_reason_is_recordable():
