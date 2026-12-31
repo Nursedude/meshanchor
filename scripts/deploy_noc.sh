@@ -239,7 +239,12 @@ if [[ ${DRY_RUN} -eq 1 ]]; then
     printf '  would install %s with content:\n' "${CRON_PATH}"
     printf '  ---\n%s\n  ---\n' "${cron_content}"
 else
-    printf '%s\n' "${cron_content}" | install -m 0644 -o root -g root /dev/stdin "${CRON_PATH}"
+    # From a file, not /dev/stdin: the Rust install(1) of Ubuntu 26.04 fails on
+    # a pipe when the file is already there (CI, 2026-12-31).
+    cron_tmp="$(mktemp)"
+    trap 'rm -f "${cron_tmp}"' EXIT
+    printf '%s\n' "${cron_content}" >"${cron_tmp}"
+    install -m 0644 -o root -g root "${cron_tmp}" "${CRON_PATH}"
 fi
 
 log "done"

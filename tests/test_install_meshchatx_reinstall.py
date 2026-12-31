@@ -51,6 +51,10 @@ mkdir -p {venv}; : >{venv}/meshchatx
             "grep": f"""case "$*" in *rpc_key*) exit {0 if key_ok else 1};; esac
 exec /usr/bin/grep "$@\"""",
             "ss": "echo 'LISTEN 127.0.0.1:8000 x'",
+            "install": """# as Ubuntu 26.04's Rust install(1): no pipe over a file that is there
+for last; do :; done
+case " $* " in *" /dev/stdin "*) [ ! -e "$last" ] || { echo "install: No such file or directory" >&2; exit 1; };; esac
+exec /usr/bin/install "$@\"""",
         }
         for name in ("curl", "sha256sum", "sudo", "loginctl", "sleep"):
             stubs[name] = "exit 0"
