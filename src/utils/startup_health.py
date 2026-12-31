@@ -115,11 +115,11 @@ class HealthSummary:
 def check_meshtasticd() -> ServiceHealth:
     """Check meshtasticd service status."""
     if HAS_SERVICE_CHECK:
-        from utils.service_check import check_port
+        from utils._port_detection import radio_port_listening
         status = check_service('meshtasticd')
 
         # Port 4403 is informational — service is healthy if systemctl says so
-        port_up = check_port(4403) if status.available else False
+        port_up = radio_port_listening() if status.available else False
         fix_hint = ""
         if not status.available:
             fix_hint = status.fix_hint

@@ -284,7 +284,7 @@ def test_slo_view_handles_empty_snapshot():
 # _collect_radio — #17 single-consumer defer (ported from MF b0973361)
 # ──────────────────────────────────────────────────────────────────────
 #
-# _collect_radio falls back to a connect_ex(:4403) probe (_tcp_listener_alive)
+# _collect_radio falls back to the kernel port table (_radio_listening)
 # when MeshCore isn't connected — the same contending probe as MF's
 # _probe_radio. On a shared box where meshforge-gateway owns the single-consumer
 # :4403 PhoneAPI, that probe is itself a contender (meshtasticd force-closes the
@@ -300,7 +300,7 @@ def test_collect_radio_defers_4403_probe_when_gateway_owns_it(fake_service_check
     with patch("utils.service_check.check_service",
                side_effect=fake_service_check(states)), \
          patch.object(fa, "_http_get_json", return_value=(None, "down")), \
-         patch.object(fa, "_tcp_listener_alive") as mock_probe:
+         patch.object(fa, "_radio_listening") as mock_probe:
         view, err = fa._collect_radio("http://127.0.0.1:8081", 1.0)
     assert view == {"connected": True, "name": "meshtasticd",
                     "preset": None, "battery_pct": None}
@@ -314,7 +314,7 @@ def test_collect_radio_gateway_owns_but_meshtasticd_down_is_disconnected(fake_se
     with patch("utils.service_check.check_service",
                side_effect=fake_service_check(states)), \
          patch.object(fa, "_http_get_json", return_value=(None, "down")), \
-         patch.object(fa, "_tcp_listener_alive") as mock_probe:
+         patch.object(fa, "_radio_listening") as mock_probe:
         view, err = fa._collect_radio("http://127.0.0.1:8081", 1.0)
     assert view["connected"] is False     # honest: daemon down ≠ connected
     assert view["name"] == "meshtasticd"
@@ -327,7 +327,7 @@ def test_collect_radio_probes_4403_when_no_gateway(fake_service_check):
     with patch("utils.service_check.check_service",
                side_effect=fake_service_check(states)), \
          patch.object(fa, "_http_get_json", return_value=(None, "down")), \
-         patch.object(fa, "_tcp_listener_alive", return_value=True) as mock_probe:
+         patch.object(fa, "_radio_listening", return_value=True) as mock_probe:
         view, err = fa._collect_radio("http://127.0.0.1:8081", 1.0)
     assert view["connected"] is True
     assert view["name"] == "meshtasticd"
@@ -414,7 +414,7 @@ def test_collect_radio_prefers_meshcore_when_daemon_populated():
         "node_name": "meshanchorRAK1",
     }}
     with patch.object(fa, "_http_get_json", return_value=(daemon_body, None)), \
-         patch.object(fa, "_tcp_listener_alive", return_value=True), \
+         patch.object(fa, "_radio_listening", return_value=True), \
          patch("os.path.exists", return_value=False):
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is None
@@ -432,7 +432,7 @@ def test_collect_radio_falls_back_to_meshtasticd_when_daemon_empty():
         "node_name": None,
     }}
     with patch.object(fa, "_http_get_json", return_value=(daemon_body, None)), \
-         patch.object(fa, "_tcp_listener_alive", return_value=True), \
+         patch.object(fa, "_radio_listening", return_value=True), \
          patch("os.path.exists", return_value=False):
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is None
@@ -447,7 +447,7 @@ def test_collect_radio_falls_back_to_meshcore_tty_when_only_symlink():
     /dev/ttyMeshCore symlink is sufficient evidence the box owns a radio."""
     daemon_body = {"radio": {"radio_freq_mhz": None, "node_name": None}}
     with patch.object(fa, "_http_get_json", return_value=(daemon_body, None)), \
-         patch.object(fa, "_tcp_listener_alive", return_value=False), \
+         patch.object(fa, "_radio_listening", return_value=False), \
          patch("os.path.exists", return_value=True) as mock_exists:
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is None
@@ -462,7 +462,7 @@ def test_collect_radio_disconnected_when_no_stack_responds():
     raise a real anomaly."""
     daemon_body = {"radio": {"radio_freq_mhz": None, "node_name": None}}
     with patch.object(fa, "_http_get_json", return_value=(daemon_body, None)), \
-         patch.object(fa, "_tcp_listener_alive", return_value=False), \
+         patch.object(fa, "_radio_listening", return_value=False), \
          patch("os.path.exists", return_value=False):
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is None
@@ -476,14 +476,14 @@ def test_collect_radio_daemon_error_still_probes_fallbacks():
     a working Meshtastic stack. If :4403 answers, that wins; otherwise
     the original daemon error surfaces."""
     with patch.object(fa, "_http_get_json", return_value=(None, "url error: refused")), \
-         patch.object(fa, "_tcp_listener_alive", return_value=True), \
+         patch.object(fa, "_radio_listening", return_value=True), \
          patch("os.path.exists", return_value=False):
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is None
     assert view["name"] == "meshtasticd"
 
     with patch.object(fa, "_http_get_json", return_value=(None, "url error: refused")), \
-         patch.object(fa, "_tcp_listener_alive", return_value=False), \
+         patch.object(fa, "_radio_listening", return_value=False), \
          patch("os.path.exists", return_value=False):
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is not None
@@ -496,37 +496,18 @@ def test_collect_radio_explicit_connected_skips_fallback():
     and don't shadow the name by jumping to the meshtasticd fallback."""
     daemon_body = {"radio": {"connected": True, "name": "early-state"}}
     with patch.object(fa, "_http_get_json", return_value=(daemon_body, None)), \
-         patch.object(fa, "_tcp_listener_alive", return_value=True), \
+         patch.object(fa, "_radio_listening", return_value=True), \
          patch("os.path.exists", return_value=True):
         view, err = fa._collect_radio("http://x", timeout=1.0)
     assert err is None
     assert view["name"] == "early-state"
 
 
-def test_tcp_listener_alive_handles_timeout_and_refusal(monkeypatch):
-    """Refused / timeout / OSError all return False without raising."""
-    class FakeSock:
-        def __init__(self, *args, **kwargs):
-            self._behavior = FakeSock.behavior
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def settimeout(self, _): pass
-        def connect_ex(self, _):
-            if self._behavior == "refused":
-                return 111  # ECONNREFUSED
-            if self._behavior == "ok":
-                return 0
-            raise socket.timeout("read timed out")
-
-    FakeSock.behavior = "ok"
-    monkeypatch.setattr(socket, "socket", FakeSock)
-    assert fa._tcp_listener_alive("127.0.0.1", 4403) is True
-
-    FakeSock.behavior = "refused"
-    assert fa._tcp_listener_alive("127.0.0.1", 4403) is False
-
-    FakeSock.behavior = "timeout"
-    assert fa._tcp_listener_alive("127.0.0.1", 4403) is False
+def test_the_radio_probe_asks_for_the_client_port(monkeypatch):
+    import utils._port_detection as pd
+    asked = []
+    monkeypatch.setattr(pd, "radio_port_listening", lambda port: asked.append(port) or True)
+    assert fa._radio_listening() is True and asked == [4403]
 
 
 def test_slo_view_uses_daemon_overall_status():

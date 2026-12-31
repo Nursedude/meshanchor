@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from utils.boundary_timing import timed_boundary
+from utils.listen_sockets import listeners
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,22 @@ def _detect_radio_hardware() -> dict:
 # These are kept for direct use but NOT used by check_service() for systemd
 # services (Issue #17: avoid conflicting detection methods)
 # =============================================================================
+
+
+def radio_port_listening(port: int = 4403) -> bool:
+    """Is meshtasticd's client port open on this box? Never connects.
+
+    The radio serves one client: a connect that only asks "is it open?" throws
+    the current client off (Issue #17/#75). Status pages answer strangers, so
+    a stranger could do that at will (SEC-3, 2026-12-30). Reads the kernel's
+    socket table instead; a table that cannot be read is False, and says so.
+    """
+    rows = listeners()
+    if rows is None:
+        logger.warning("radio port %d: the kernel's socket table could not be read", port)
+        return False
+    return any(r.port == port and r.addr in ("0.0.0.0", "::", "127.0.0.1", "::1")
+               for r in rows)
 
 
 def check_port(port: int, host: str = 'localhost', timeout: float = 2.0) -> bool:

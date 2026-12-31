@@ -522,12 +522,8 @@ class PrometheusExporter:
         else:
             # Fallback: check if port 4403 is listening
             try:
-                import socket
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(1)
-                result = sock.connect_ex(("localhost", 4403))
-                sock.close()
-                if result == 0:
+                from utils._port_detection import radio_port_listening
+                if radio_port_listening():
                     meshtastic_connected = 1
             except Exception:
                 pass

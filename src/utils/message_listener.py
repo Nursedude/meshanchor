@@ -825,12 +825,8 @@ def diagnose_pubsub() -> dict:
 
     # Check if meshtasticd is reachable
     try:
-        import socket
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(2)
-        sock_result = sock.connect_ex(('localhost', 4403))
-        sock.close()
-        result['meshtasticd_port_open'] = sock_result == 0
+        from utils._port_detection import radio_port_listening
+        result['meshtasticd_port_open'] = radio_port_listening()
     except Exception as e:
         result['meshtasticd_port_open'] = False
         result['errors'].append(f"Port check failed: {e}")

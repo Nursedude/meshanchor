@@ -6,6 +6,7 @@ in-process connection lock cannot serialise them (#17/#75). A short map-side
 cache turns N page loads into one handshake per TTL; the answer says its age.
 """
 import json
+import re
 import sys
 import threading
 from pathlib import Path
@@ -85,3 +86,56 @@ def test_an_error_is_never_cached_as_an_answer(server, monkeypatch):
     s1, _, _ = _req(server, "GET", "/api/radio/channels")
     s2, _, _ = _req(server, "GET", "/api/radio/channels")
     assert (s1, s2) == (500, 500) and conn.calls == 2
+
+
+@pytest.mark.parametrize("page", ["info", "nodes", "channels", "status"])
+@pytest.mark.parametrize("client,allowed", [("10.99.1.28", False), ("10.50.0.9", True),
+                                            ("127.0.0.1", True)])
+def test_radio_pages_answer_only_this_box_and_its_lan(page, client, allowed, monkeypatch):
+    """Each call opens a client on the radio and throws the others off, and any
+    network that reached the port could ask (SEC-3, 2026-12-30)."""
+    asked, sent = [], []
+
+    class Conn:
+        mode = type("Mode", (), {"value": "tcp"})
+        host = port = serial_port = None
+
+        def __getattr__(self, name):
+            return lambda *a, **k: asked.append(name) or ("tcp" if name == "get_mode" else {})
+
+    h = MapRequestHandler.__new__(MapRequestHandler)
+    h.client_address, h.headers, h.path = (client, 50000), {}, f"/api/radio/{page}"
+    monkeypatch.setattr(MapRequestHandler, "allowed_origins", ["http://10.50.0."])
+    monkeypatch.setattr(MapRequestHandler, "_radio_channels_cache", None, raising=False)
+    _conn(monkeypatch, Conn())
+    h._serve_json = lambda body, status=200: sent.append((status, body))
+    getattr(h, f"_serve_radio_{page}")()
+    assert (sent[0][0] == 403) is not allowed and bool(asked) is allowed
+
+
+@pytest.mark.parametrize("rows,up", [
+    ([("0.0.0.0", 4403)], True), ([("127.0.0.1", 4403)], True), ([("::", 4403)], True),
+    ([("0.0.0.0", 9443)], False), ([("192.0.2.5", 4403)], False), ([], False), (None, False)])
+def test_the_status_page_never_connects_to_the_radio(rows, up, monkeypatch):
+    """/api/status answers everybody, and a connect throws the radio's client off."""
+    import socket
+
+    from utils import _map_status_endpoints as page
+    from utils import _port_detection as pd
+    from utils.listen_sockets import Listener
+
+    opened = []
+    monkeypatch.setattr(page, "_HAS_MESHTASTIC_CONN", True)
+    monkeypatch.setattr(pd, "listeners",
+                        lambda: rows and [Listener(a, p, "1") for a, p in rows], raising=False)
+    monkeypatch.setattr(socket, "socket", lambda *a, **k: opened.append(a) or 1 / 0)
+    h = MapRequestHandler.__new__(MapRequestHandler)
+    assert h._get_radio_status_summary()["tcp_available"] is up and opened == []
+
+
+def test_no_server_code_connects_only_to_ask_if_the_radio_port_is_open():
+    src = Path(__file__).resolve().parent.parent / "src"
+    asks = re.compile(r"connect_ex\(\([^)]*4403|check_port\(\s*4403|_tcp_listener_alive")
+    code = [*(src / "utils").glob("*.py"), *(src / "monitoring").glob("*.py")]
+    assert code and [p.name for p in code
+                     if asks.search(p.read_text(encoding="utf-8"))] == []

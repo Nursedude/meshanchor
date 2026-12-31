@@ -231,17 +231,12 @@ handshook with the radio (e.g. daemon just started, or the operator
 runs MA on a host where the MeshCore radio is owned by another process)."""
 
 
-def _tcp_listener_alive(host: str, port: int, timeout: float = 0.5) -> bool:
-    """Lightweight TCP-connect probe. Returns True if `host:port` accepts
-    a connection within `timeout`. Used as the meshtasticd presence
-    signal — the firmware opens :4403 only after the radio handshake,
-    so a successful connect is reliable evidence of a working stack."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            return sock.connect_ex((host, port)) == 0
-    except (OSError, socket.timeout):
-        return False
+def _radio_listening() -> bool:
+    """The meshtasticd presence signal: the firmware opens its client port only
+    after the radio handshake. Read from the kernel, never a connect, because
+    these pages answer everybody and a connect throws the radio's client off."""
+    from utils._port_detection import radio_port_listening
+    return radio_port_listening(MESHTASTICD_API_PORT)
 
 
 def _service_available(name: str) -> bool:
@@ -311,7 +306,7 @@ def _collect_radio(daemon_url: str, timeout: float):
             "battery_pct": None,
         }, None
 
-    if _tcp_listener_alive("127.0.0.1", MESHTASTICD_API_PORT):
+    if _radio_listening():
         return {
             "connected": True,
             "name": "meshtasticd",

@@ -32,6 +32,7 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+from utils._port_detection import radio_port_listening
 from utils.safe_import import safe_import
 
 _get_connection_manager, _ConnectionMode, _HAS_MESHTASTIC_CONN = safe_import(
@@ -344,15 +345,8 @@ class StatusEndpointsMixin:
         if not _HAS_MESHTASTIC_CONN:
             return {"available": False, "error": "meshtastic library not installed"}
 
-        # Check TCP port (meshtasticd)
-        tcp_available = False
-        try:
-            import socket
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.settimeout(1)
-                tcp_available = sock.connect_ex(('localhost', 4403)) == 0
-        except Exception as e:
-            logger.debug(f"TCP port check failed: {e}")
+        # Never a connect: that throws the radio's client off.
+        tcp_available = radio_port_listening()
 
         # Check USB serial device. Exclude any device claimed by MeshCore
         # via the persistent /dev/ttyMeshCore symlink (created by
